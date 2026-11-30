@@ -71,6 +71,16 @@ jobs:
           $total = ($racer | Measure-Object size -Sum).Sum
           Write-Host "Code + read-only + data symbols: $total bytes"
 
+      - name: Upload linker outputs for size analysis
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linker-${{ github.sha }}
+          if-no-files-found: ignore
+          path: |
+            build/dx7/sdk.elf
+            build/dx7/sdk.map
+
       - name: Upload workbench page and firmware
         uses: actions/upload-artifact@v4
         with:
