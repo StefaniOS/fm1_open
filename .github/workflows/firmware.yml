@@ -57,6 +57,20 @@ jobs:
           FM1_SOURCE_URL: https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip
         run: build.bat --package
 
+      # Flash is tight (about 454 KB for the app), so always show where it goes.
+      - name: Report largest code and data symbols
+        if: always()
+        shell: pwsh
+        run: |
+          $elf = 'build\dx7\sdk.elf'
+          if (!(Test-Path $elf)) { Write-Host 'No ELF was linked.'; exit 0 }
+          $symbols = & 'C:\JL\pi32\bin\llvm-nm.exe' --print-size --size-sort --radix=d $elf
+          $symbols | Select-Object -Last 40
+          $racer = $symbols | Where-Object { $_ -match '\s[tTrRdD]\s' } | ForEach-Object {
+            $f = -split $_; [pscustomobject]@{ size = [int64]$f[1]; name = $f[3] } }
+          $total = ($racer | Measure-Object size -Sum).Sum
+          Write-Host "Code + read-only + data symbols: $total bytes"
+
       - name: Upload workbench page and firmware
         uses: actions/upload-artifact@v4
         with:

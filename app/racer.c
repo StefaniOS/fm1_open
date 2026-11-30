@@ -19,6 +19,10 @@
 #include "instrument.h"
 #include <string.h>
 
+/* The firmware image is close to the flash layout limit, so the whole game is
+ * optimised for size (the same choice the stock UI in screen.c makes). */
+#define SMALL __attribute__((minsize))
+
 enum {
     W = FM1_SCREEN_WIDTH, H = FM1_SCREEN_HEIGHT, ROWS = 16, BANDS = H / ROWS,
     WORLD = 1536, CELL = 16, GRID = WORLD / CELL + 1,
@@ -109,9 +113,9 @@ static struct {
 } hud;
 
 /* ---------------------------------------------------------------- math */
-static float absf(float v) { return v < 0 ? -v : v; }
-static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
-static float root(float x)
+static SMALL float absf(float v) { return v < 0 ? -v : v; }
+static SMALL float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static SMALL float root(float x)
 {
     if (x <= 0) return 0;
     union { float f; uint32_t u; } v = {x};
@@ -121,16 +125,16 @@ static float root(float x)
     y = 0.5f * (y + x / y);
     return 0.5f * (y + x / y);
 }
-static int angle_index(float a) { return (int)(a * (1024.0f / 6.2831853f) + 4096.5f) & 1023; }
-static float sin_of(float a) { return sine[angle_index(a)]; }
-static float cos_of(float a) { return sine[(angle_index(a) + 256) & 1023]; }
-static float wrap_angle(float a)
+static SMALL int angle_index(float a) { return (int)(a * (1024.0f / 6.2831853f) + 4096.5f) & 1023; }
+static SMALL float sin_of(float a) { return sine[angle_index(a)]; }
+static SMALL float cos_of(float a) { return sine[(angle_index(a) + 256) & 1023]; }
+static SMALL float wrap_angle(float a)
 {
     while (a >= 6.2831853f) a -= 6.2831853f;
     while (a < 0) a += 6.2831853f;
     return a;
 }
-static void build_sine(void)
+static SMALL void build_sine(void)
 {
     const float step = 6.2831853f / 1024.0f;
     const float sn = step - step * step * step / 6.0f, cs = 1.0f - step * step / 2.0f;
@@ -148,28 +152,28 @@ static void build_sine(void)
     }
 }
 static uint32_t seed;
-static unsigned random_below(unsigned n)
+static SMALL unsigned random_below(unsigned n)
 {
     seed = seed * 1664525U + 1013904223U;
     return (seed >> 16) % n;
 }
 
 /* --------------------------------------------------------------- track */
-static float wrap_length(float v, float length)
+static SMALL float wrap_length(float v, float length)
 {
     v -= (float)(int)(v / length) * length;
     return v < 0 ? v + length : v;
 }
 /* Vertical course: x of the road centre at world row y. It repeats every
  * COURSE pixels and is straight around the start line (y = 0). */
-static float course_center(float y)
+static SMALL float course_center(float y)
 {
     float u = wrap_length(y, COURSE) * (6.2831853f / COURSE);
     float envelope = 0.5f - 0.5f * cos_of(u);
     return 120.0f + envelope * (40.0f * sin_of(2.0f * u) + 22.0f * sin_of(5.0f * u + 1.0f) +
                                 10.0f * sin_of(9.0f * u + 2.0f));
 }
-static void build_path(void)
+static SMALL void build_path(void)
 {
     int n = 0;
     for (int i = 0; i < CTRL; ++i) {
@@ -197,7 +201,7 @@ static void build_path(void)
     track_len_i = circuit_len_i = (int)(s + 0.5f);
 }
 /* Splat each centreline segment into the cells within reach of it. */
-static void build_grid(void)
+static SMALL void build_grid(void)
 {
     memset(dist_grid, 255, sizeof dist_grid);
     memset(along_grid, 0, sizeof along_grid);
@@ -227,7 +231,7 @@ static void build_grid(void)
     }
 }
 /* Distance in pixels from the centreline at a world point. */
-static float road_distance(float x, float y)
+static SMALL float road_distance(float x, float y)
 {
     if (vertical) return absf(x - course_center(y));
     if (x < 0 || y < 0 || x >= WORLD || y >= WORLD) return 127.0f;
@@ -237,7 +241,7 @@ static float road_distance(float x, float y)
     float bottom = dist_grid[k + GRID] + (dist_grid[k + GRID + 1] - dist_grid[k + GRID]) * fx;
     return (top + (bottom - top) * fy) * 0.5f;
 }
-static void build_scenery(void)
+static SMALL void build_scenery(void)
 {
     seed = 0x5eedU;
     tree_count = 0;
@@ -275,12 +279,12 @@ static void build_scenery(void)
 /* --------------------------------------------------------------- sound */
 static struct { uint32_t due; uint8_t note, on; } sfx[24];
 static unsigned sfx_count;
-static void midi3(unsigned status, unsigned a, unsigned b)
+static SMALL void midi3(unsigned status, unsigned a, unsigned b)
 {
     const uint8_t m[3] = {(uint8_t)status, (uint8_t)a, (uint8_t)b};
     (void)groove_midi_local(m, 3);
 }
-static void sfx_at(uint32_t due, unsigned note, unsigned on)
+static SMALL void sfx_at(uint32_t due, unsigned note, unsigned on)
 {
     if (sfx_count >= sizeof sfx / sizeof sfx[0]) return;
     sfx[sfx_count].due = due;
@@ -288,12 +292,12 @@ static void sfx_at(uint32_t due, unsigned note, unsigned on)
     sfx[sfx_count].on = (uint8_t)on;
     ++sfx_count;
 }
-static void beep(uint32_t now, uint32_t delay, unsigned note, uint32_t length)
+static SMALL void beep(uint32_t now, uint32_t delay, unsigned note, uint32_t length)
 {
     sfx_at(now + delay, note, 1);
     sfx_at(now + delay + length, note, 0);
 }
-static void sfx_run(uint32_t now)
+static SMALL void sfx_run(uint32_t now)
 {
     for (unsigned i = 0; i < sfx_count;)
         if ((int32_t)(now - sfx[i].due) >= 0) {
@@ -302,12 +306,12 @@ static void sfx_run(uint32_t now)
         } else
             ++i;
 }
-static void sfx_silence(void)
+static SMALL void sfx_silence(void)
 {
     for (unsigned i = 0; i < sfx_count; ++i) midi3(0x80U | channel, sfx[i].note, 0);
     sfx_count = 0;
 }
-static void bump(uint32_t now)
+static SMALL void bump(uint32_t now)
 {
     if (state == TITLE || now - bump_ms < 250U) return;
     bump_ms = now;
@@ -315,7 +319,7 @@ static void bump(uint32_t now)
 }
 
 /* ---------------------------------------------------------------- race */
-static int nearest(int from, float x, float y, int window)
+static SMALL int nearest(int from, float x, float y, int window)
 {
     int best = from;
     float best_d = 3.0e38f;
@@ -326,15 +330,15 @@ static int nearest(int from, float x, float y, int window)
     }
     return best;
 }
-static float track_position(const struct car *c)
+static SMALL float track_position(const struct car *c)
 {
     int i = c->idx;
     return path_s[i] + (c->x - path_x[i]) * path_tx[i] + (c->y - path_y[i]) * path_ty[i];
 }
 /* Arc-length position of a car on the selected track. */
-static float course_position(const struct car *c) { return vertical ? -c->y : track_position(c); }
+static SMALL float course_position(const struct car *c) { return vertical ? -c->y : track_position(c); }
 /* Centreline point `ahead` pixels in front of the car, and its unit tangent. */
-static void road_point(const struct car *c, float ahead, float *x, float *y, float *tx, float *ty)
+static SMALL void road_point(const struct car *c, float ahead, float *x, float *y, float *tx, float *ty)
 {
     if (vertical) {
         float wy = c->y - ahead, slope = (course_center(wy + 8.0f) - course_center(wy - 8.0f)) / 16.0f;
@@ -351,7 +355,7 @@ static void road_point(const struct car *c, float ahead, float *x, float *y, flo
     *tx = path_tx[j];
     *ty = path_ty[j];
 }
-static float heading_of(float dx, float dy)
+static SMALL float heading_of(float dx, float dy)
 {
     int best = 0;
     float best_dot = -2;
@@ -361,13 +365,13 @@ static float heading_of(float dx, float dy)
     }
     return (float)best * (6.2831853f / 1024.0f);
 }
-static void place_camera(void)
+static SMALL void place_camera(void)
 {
     cam_x = rot_x = cars[0].x;
     cam_y = rot_y = cars[0].y;
     rot_a = cars[0].a;
 }
-static void reset_grid(unsigned demo)
+static SMALL void reset_grid(unsigned demo)
 {
     static const uint16_t colors[CARS] = {0xe145, 0x2adc, 0xf643, 0xa9fb};
     static const uint16_t stripes[CARS] = {WHITE, WHITE, BLACK, WHITE};
@@ -398,18 +402,18 @@ static void reset_grid(unsigned demo)
     message = NULL;
     place_camera();
 }
-static void set_message(const char *text, uint32_t now, uint32_t ms)
+static SMALL void set_message(const char *text, uint32_t now, uint32_t ms)
 {
     message = text;
     message_until = now + ms;
 }
-static void set_state(unsigned next, uint32_t now)
+static SMALL void set_state(unsigned next, uint32_t now)
 {
     state = next;
     state_ms = now;
 }
 
-static void ai_controls(const struct car *c, float skill, float *steer, unsigned *gas, unsigned *brake)
+static SMALL void ai_controls(const struct car *c, float skill, float *steer, unsigned *gas, unsigned *brake)
 {
     float hx = cos_of(c->a), hy = sin_of(c->a), fs = c->vx * hx + c->vy * hy;
     float px, py, tx, ty, t1x, t1y, t2x, t2y;
@@ -428,7 +432,7 @@ static void ai_controls(const struct car *c, float skill, float *steer, unsigned
     *gas = fs < target;
     *brake = fs > target + 0.3f;
 }
-static void drive(struct car *c, float steer, unsigned gas, unsigned brake)
+static SMALL void drive(struct car *c, float steer, unsigned gas, unsigned brake)
 {
     float d = road_distance(c->x, c->y);
     unsigned grass = d > ROAD + CURB + 1, gravel = grass && d < ROAD + CURB + RUNOFF;
@@ -454,7 +458,7 @@ static void drive(struct car *c, float steer, unsigned gas, unsigned brake)
         c->y = clampf(c->y + c->vy, 12, WORLD - 12);
     }
 }
-static void collide(uint32_t now)
+static SMALL void collide(uint32_t now)
 {
     for (unsigned i = 0; i < CARS; ++i)
         for (unsigned j = i + 1; j < CARS; ++j) {
@@ -493,7 +497,7 @@ static void collide(uint32_t now)
         }
     }
 }
-static void lap_events(uint32_t now)
+static SMALL void lap_events(uint32_t now)
 {
     struct car *p = &cars[0];
     for (unsigned i = 1; i < CARS; ++i) {
@@ -534,7 +538,7 @@ static void lap_events(uint32_t now)
         beep(now, 0, 76, 90); beep(now, 100, 79, 90); beep(now, 200, 84, 200);
     }
 }
-static void tick(uint32_t now)
+static SMALL void tick(uint32_t now)
 {
     if (state != COUNTDOWN) {
         if (state != TITLE) ++race_ticks;
@@ -597,7 +601,7 @@ static void tick(uint32_t now)
     else if (turn < -3.1415927f) turn += 6.2831853f;
     rot_a = wrap_angle(rot_a + turn * 0.12f);
 }
-static unsigned player_place(void)
+static SMALL unsigned player_place(void)
 {
     const struct car *p = &cars[0];
     if (p->finished) return p->place;
@@ -624,7 +628,7 @@ static const uint8_t marks[][6] = {
     {':', 0, 0x36, 0x36, 0, 0}, {'.', 0, 0x60, 0x60, 0, 0}, {'/', 0x60, 0x18, 6, 1, 0},
     {'-', 8, 8, 8, 8, 8},       {'!', 0, 0, 0x5f, 0, 0},    {'+', 8, 8, 0x3e, 8, 8},
     {'#', 0x14, 0x7f, 0x14, 0x7f, 0x14}};
-static const uint8_t *glyph(char ch)
+static SMALL const uint8_t *glyph(char ch)
 {
     if (ch >= '0' && ch <= '9') return font[ch - '0'];
     if (ch >= 'A' && ch <= 'Z') return font[10 + ch - 'A'];
@@ -633,8 +637,8 @@ static const uint8_t *glyph(char ch)
         if (marks[i][0] == (uint8_t)ch) return marks[i] + 1;
     return NULL;
 }
-static int text_width(const char *s, int scale) { return ((int)strlen(s) * 6 - 1) * scale; }
-static void band_text(uint16_t *buf, int top, int x, int y, const char *s, int scale, uint16_t color)
+static SMALL int text_width(const char *s, int scale) { return ((int)strlen(s) * 6 - 1) * scale; }
+static SMALL void band_text(uint16_t *buf, int top, int x, int y, const char *s, int scale, uint16_t color)
 {
     int h = 7 * scale;
     if (y >= top + ROWS || y + h <= top) return;
@@ -653,23 +657,23 @@ static void band_text(uint16_t *buf, int top, int x, int y, const char *s, int s
     }
 }
 /* Text with a drop shadow so it reads over the circuit. */
-static void band_label(uint16_t *buf, int top, int x, int y, const char *s, int scale, uint16_t color)
+static SMALL void band_label(uint16_t *buf, int top, int x, int y, const char *s, int scale, uint16_t color)
 {
     int offset = scale > 3 ? 3 : scale > 1 ? 2 : 1;
     band_text(buf, top, x + offset, y + offset, s, scale, BLACK);
     band_text(buf, top, x, y, s, scale, color);
 }
-static void band_center(uint16_t *buf, int top, int y, const char *s, int scale, uint16_t color)
+static SMALL void band_center(uint16_t *buf, int top, int y, const char *s, int scale, uint16_t color)
 {
     band_label(buf, top, (W - text_width(s, scale)) / 2, y, s, scale, color);
 }
-static void band_shade(uint16_t *buf, int top, int x, int y, int w, int h)
+static SMALL void band_shade(uint16_t *buf, int top, int x, int y, int w, int h)
 {
     int first = y > top ? y : top, end = y + h < top + ROWS ? y + h : top + ROWS;
     for (int row = first; row < end; ++row)
         for (int col = x; col < x + w; ++col) buf[(row - top) * W + col] = DARKEN(DARKEN(buf[(row - top) * W + col]));
 }
-static void band_disc(uint16_t *buf, int top, int cx, int cy, int r, uint16_t color, unsigned shadow)
+static SMALL void band_disc(uint16_t *buf, int top, int cx, int cy, int r, uint16_t color, unsigned shadow)
 {
     int first = cy - r > top ? cy - r : top, end = cy + r + 1 < top + ROWS ? cy + r + 1 : top + ROWS;
     for (int row = first; row < end; ++row) {
@@ -680,7 +684,7 @@ static void band_disc(uint16_t *buf, int top, int cx, int cy, int r, uint16_t co
             if (x >= 0 && x < W) out[x] = shadow ? DARKEN(out[x]) : color;
     }
 }
-static uint32_t noise(int x, int y)
+static SMALL uint32_t noise(int x, int y)
 {
     uint32_t h = (uint32_t)x * 73856093U ^ (uint32_t)y * 19349663U;
     h ^= h >> 13;
@@ -688,7 +692,7 @@ static uint32_t noise(int x, int y)
 }
 /* Surface colour at world pixel (wx, wy): d is the centreline distance in
  * 1/32 px, s the arc-length position (only read on the road and curbs). */
-static uint16_t ground_color(int wx, int wy, int d, int s)
+static SMALL uint16_t ground_color(int wx, int wy, int d, int s)
 {
     const int L = track_len_i;
     if (d < (ROAD + CURB) * 32) {
@@ -705,7 +709,7 @@ static uint16_t ground_color(int wx, int wy, int d, int s)
     return n < 20 ? GRASS2 : (((wx + wy) >> 5) & 1) ? GRASS0 : GRASS1;
 }
 /* Map view: rows are axis aligned, so interpolate each grid column once per row. */
-static void band_ground(uint16_t *buf, int top)
+static SMALL void band_ground(uint16_t *buf, int top)
 {
     const int L = track_len_i, gx0 = view_x / CELL, cols = (view_x + W - 1) / CELL - gx0 + 2;
     int col_d[W / CELL + 3], col_s[W / CELL + 3];
@@ -740,7 +744,7 @@ static void band_ground(uint16_t *buf, int top)
 }
 /* Vertical course: the road centre is one function of the world row, so each
  * screen row needs a single centre lookup. */
-static void band_ground_vertical(uint16_t *buf, int top)
+static SMALL void band_ground_vertical(uint16_t *buf, int top)
 {
     const int L = track_len_i;
     for (int row = 0; row < ROWS; ++row) {
@@ -756,7 +760,7 @@ static void band_ground_vertical(uint16_t *buf, int top)
 }
 /* Car view: walk each screen row through the rotated world in Q8 steps and
  * interpolate the four surrounding grid cells per pixel. */
-static void band_ground_rotated(uint16_t *buf, int top)
+static SMALL void band_ground_rotated(uint16_t *buf, int top)
 {
     const int L = track_len_i, rx = -eye.f14y, ry = eye.f14x;
     for (int row = 0; row < ROWS; ++row) {
@@ -790,7 +794,7 @@ static void band_ground_rotated(uint16_t *buf, int top)
         }
     }
 }
-static void band_car(uint16_t *buf, int top, unsigned i, unsigned shadow)
+static SMALL void band_car(uint16_t *buf, int top, unsigned i, unsigned shadow)
 {
     int sx = shot[i].sx8 + (shadow ? 640 : 0), sy = shot[i].sy8 + (shadow ? 640 : 0);
     int cx = sx >> 8, cy = sy >> 8, c14 = shot[i].c14, s14 = shot[i].s14;
@@ -820,7 +824,7 @@ static void band_car(uint16_t *buf, int top, unsigned i, unsigned shadow)
         }
     }
 }
-static void band_minimap(uint16_t *buf, int top)
+static SMALL void band_minimap(uint16_t *buf, int top)
 {
     int first = MINI_Y > top ? MINI_Y : top, end = MINI_Y + MINI < top + ROWS ? MINI_Y + MINI : top + ROWS;
     for (int row = first; row < end; ++row) {
@@ -838,7 +842,7 @@ static void band_minimap(uint16_t *buf, int top)
     }
 }
 /* Vertical course: race progress strip on the right; finish at the top. */
-static void band_progress(uint16_t *buf, int top)
+static SMALL void band_progress(uint16_t *buf, int top)
 {
     int first = BAR_Y > top ? BAR_Y : top, end = BAR_Y + BAR_H < top + ROWS ? BAR_Y + BAR_H : top + ROWS;
     for (int row = first; row < end; ++row) {
@@ -853,7 +857,7 @@ static void band_progress(uint16_t *buf, int top)
                 for (int col = x; col < x + size; ++col) buf[(row - top) * W + col] = i ? shot[i].color : WHITE;
     }
 }
-static void band_hud(uint16_t *buf, int top)
+static SMALL void band_hud(uint16_t *buf, int top)
 {
     if (hud.state == TITLE) {
         band_shade(buf, top, 14, 30, 212, 182);
@@ -903,7 +907,7 @@ static void band_hud(uint16_t *buf, int top)
     } else if (hud.message)
         band_center(buf, top, 70, hud.message, 3, hud.message[0] == 'W' ? CURB_RED : WHITE);
 }
-static void render_band(uint16_t *buf, int top)
+static SMALL void render_band(uint16_t *buf, int top)
 {
     if (vertical) band_ground_vertical(buf, top);
     else if (car_view) band_ground_rotated(buf, top);
@@ -922,7 +926,7 @@ static void render_band(uint16_t *buf, int top)
 }
 
 /* --------------------------------------------------------------- frame */
-static char *put_number(char *p, uint32_t v, unsigned digits)
+static SMALL char *put_number(char *p, uint32_t v, unsigned digits)
 {
     char tmp[10];
     unsigned n = 0;
@@ -931,13 +935,13 @@ static char *put_number(char *p, uint32_t v, unsigned digits)
     *p = 0;
     return p;
 }
-static char *put_text(char *p, const char *s)
+static SMALL char *put_text(char *p, const char *s)
 {
     while (*s) *p++ = *s++;
     *p = 0;
     return p;
 }
-static void put_time(char *p, uint32_t ticks)
+static SMALL void put_time(char *p, uint32_t ticks)
 {
     uint32_t tenths = ticks / (TICK_HZ / 10);
     p = put_number(p, tenths / 600, 1);
@@ -946,7 +950,7 @@ static void put_time(char *p, uint32_t ticks)
     *p++ = '.';
     put_number(p, tenths % 10, 1);
 }
-static void snapshot(uint32_t now)
+static SMALL void snapshot(uint32_t now)
 {
     if (vertical) {
         view_x = 0;
@@ -1007,7 +1011,7 @@ static void snapshot(uint32_t now)
     if (message && (int32_t)(now - message_until) >= 0) message = NULL;
     hud.message = wrong_ticks > 40 ? "WRONG WAY" : message;
 }
-static void render(void)
+static SMALL void render(void)
 {
     uint32_t started = fm1_millis();
     for (unsigned work = 0; work < BANDS;) {
@@ -1037,7 +1041,7 @@ static void render(void)
         if (fm1_millis() - started >= BUDGET_MS) return;
     }
 }
-static void lights(unsigned on)
+static SMALL void lights(unsigned on)
 {
     unsigned left = on && !((held & BIT(OCT_DOWN)) || (keys & KEYS_LEFT));
     unsigned right = on && !((held & BIT(OCT_UP)) || (keys & KEYS_RIGHT));
@@ -1055,7 +1059,7 @@ static void lights(unsigned on)
     }
 }
 
-static void select_track(unsigned which)
+static SMALL void select_track(unsigned which)
 {
     vertical = which != 0;
     track_len = vertical ? (float)COURSE : circuit_len;
@@ -1066,9 +1070,9 @@ static void select_track(unsigned which)
 }
 
 /* ----------------------------------------------------------------- API */
-int racer_active(void) { return active != 0; }
+SMALL int racer_active(void) { return active != 0; }
 
-void racer_enter(unsigned midi_channel, uint32_t buttons)
+SMALL void racer_enter(unsigned midi_channel, uint32_t buttons)
 {
     if (!built) {
         build_sine();
@@ -1094,7 +1098,7 @@ void racer_enter(unsigned midi_channel, uint32_t buttons)
     beep(now, 180, 79, 160);
 }
 
-int racer_control(const struct fm1_controls *controls, uint32_t now)
+SMALL int racer_control(const struct fm1_controls *controls, uint32_t now)
 {
     if (!active || !controls) return 0;
     uint32_t pressed = controls->buttons & ~prev_buttons, key_down = controls->keys & ~prev_keys;
