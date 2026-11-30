@@ -214,7 +214,7 @@ static void project_refresh(void)
         memset(project_stored, ' ', 12);
         if (name) memcpy(project_stored, name, strlen(name));
         project_stored[12] = 0;
-        project_stored_result = name ? 0 : GROOVE_PROJECT_INVALID;
+        project_stored_result = name ? 0 : GROOVE_PROJECT_EMPTY; /* FM-1 GP: no factory bank */
     } else project_stored_result = groove_project_info(project_slot, project_stored);
     project_drawn_revision = groove_project_revision();
 }
