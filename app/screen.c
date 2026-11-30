@@ -3,6 +3,7 @@
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
+#include "racer.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -2577,6 +2578,26 @@ void groove_screen_control(void)
         else memcpy(master_notice, "MASTER MUTED", sizeof "MASTER MUTED");
         notice = master_notice;
         notice_until = now + 1200U;
+    }
+    /* HOME+REC opens FM-1 GP. The game owns the panel until HOME is pressed;
+     * the sequencer and MASTER keep running underneath it. */
+    const uint32_t racer_combo = BUTTON(HOME) | BUTTON(REC);
+    if (!racer_active() && (controls.buttons & racer_combo) == racer_combo &&
+        (controls.buttons & ~previous_buttons & racer_combo)) {
+        (void)release_keys();
+        for (unsigned led = 0; led < 41; ++led) fm1_led_set(led, 0);
+        racer_enter(groove_midi_input_channel(track), controls.buttons);
+    }
+    if (racer_active()) {
+        if (!racer_control(&controls, now)) {
+            led_cache = 0;
+            button_led_cache = 0;
+            page = music_page = OVERVIEW;
+            saved_cache.shown_page = ~0U;
+        }
+        previous_buttons = controls.buttons;
+        previous_keys = controls.keys;
+        return;
     }
     if (now - health_at >= 500U) {
         struct fm1_engine_stats health;

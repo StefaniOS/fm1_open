@@ -1,0 +1,67 @@
+# Builds the FM1 firmware (with FM-1 GP) on a Windows runner and publishes the
+# self-contained workbench page that flashes it from Chrome/Edge over USB MIDI.
+name: Firmware
+
+on:
+  push:
+    branches: [fm1-gp]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore JieLi toolchain 2.5.3
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: C:\JL\pi32
+          key: jieli-pi32-2.5.3-399bd518
+
+      # The Inno Setup installer is unpacked, not run: the build only needs the
+      # pi32 folder, and Build.ps1 verifies every toolchain file by SHA-256.
+      - name: Unpack JieLi toolchain 2.5.3
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'jieli-2.5.3.exe'
+          curl.exe --fail --location --retry 3 --output $installer https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '399bd518a28e47a7a0394506cebd5bf658748a58cd6b7c02512e24b4b88c5a5e') { throw "Unexpected installer SHA-256: $hash" }
+          choco install innoextract -y --no-progress
+          $out = Join-Path $env:RUNNER_TEMP 'jieli'
+          innoextract --silent --output-dir $out $installer
+          New-Item -ItemType Directory -Force 'C:\JL' | Out-Null
+          Move-Item -LiteralPath (Join-Path $out 'C$\JL\pi32') -Destination 'C:\JL\pi32'
+          Get-Item 'C:\JL\pi32\bin\clang.exe'
+
+      - name: Restore WASI SDK (browser simulator)
+        uses: actions/cache@v4
+        with:
+          path: build/tools
+          key: wasi-sdk-27-windows
+
+      - name: Build firmware and workbench
+        shell: pwsh
+        env:
+          FM1_PI32_TOOLCHAIN: C:\JL\pi32
+          # GPL: the page links the exact source archive of this commit.
+          FM1_SOURCE_URL: https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip
+        run: .\build.bat --package
+
+      - name: Upload workbench page and firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm1-gp-firmware-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            build/official-web/FM1-Official-Open-Source.html
+            build/official-web/SHA256SUMS.txt
+            build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
+            build/dx7/web-package-report.json
