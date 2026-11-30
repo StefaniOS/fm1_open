@@ -47,13 +47,15 @@ jobs:
           path: build/tools
           key: wasi-sdk-27-windows
 
+      # cmd, not pwsh: build.bat starts Windows PowerShell 5.1, which cannot load
+      # its own modules with the PSModulePath that PowerShell 7 exports.
       - name: Build firmware and workbench
-        shell: pwsh
+        shell: cmd
         env:
           FM1_PI32_TOOLCHAIN: C:\JL\pi32
           # GPL: the page links the exact source archive of this commit.
           FM1_SOURCE_URL: https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip
-        run: .\build.bat --package
+        run: build.bat --package
 
       - name: Upload workbench page and firmware
         uses: actions/upload-artifact@v4
