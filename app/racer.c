@@ -30,7 +30,7 @@ enum {
     CARS = 4, LAPS = 3, MAX_TREES = 56,
     MINI = 64, MINI_X = W - MINI - 4, MINI_Y = H - MINI - 4, MINI_SCALE = WORLD / MINI,
     ROAD = 26, CURB = 5, RUNOFF = 11,
-    FRAME_MS = 33, BUDGET_MS = 6, TICK_HZ = 60,
+    FRAME_MS = 33, BUDGET_MS = 12, TICK_HZ = 60,
     COURSE = 4096,        /* vertical course length; the course repeats every lap */
     VERTICAL_CAR_Y = 172, /* screen row of the player on the vertical course */
     CAR_VIEW_Y = 160,     /* screen row of the player in car view: more road ahead */
@@ -39,7 +39,7 @@ enum {
 _Static_assert(W * ROWS <= FM1_SCREEN_DMA_PIXELS, "band fits one LCD DMA");
 
 /* Panel buttons, matching the bit order of fm1_controls.buttons. */
-enum { OCT_DOWN, OCT_UP, BTN_FX, BTN_HOME = 8, BTN_PLAY = 12, BTN_REC = 13 };
+enum { OCT_DOWN, OCT_UP, BTN_FX, BTN_SEL, BTN_HOME = 8, BTN_PLAY = 12, BTN_REC = 13 };
 #define BIT(n) (1UL << (n))
 /* fm1_controls.keys bit 0 is F3, bit 26 is G5. */
 #define KEYS_LEFT  0x0000000fUL /* F3 F#3 G3 G#3 */
@@ -86,6 +86,12 @@ struct car {
 };
 static struct car cars[CARS];
 enum { TITLE, COUNTDOWN, RACE, FINISHED };
+/* SEL shows a performance readout, refreshed every second:
+ * F frames, P control polls, B ms spent drawing+sending, W ms of that waiting
+ * for the LCD DMA. */
+static unsigned perf_show;
+static uint32_t perf_since, perf_frames, perf_polls, perf_busy, perf_wait;
+static char perf_text[28];
 static unsigned state, active, channel, laps_done, wrong_ticks, finishers, countdown_shown, new_record;
 static uint32_t held, keys, prev_buttons, prev_keys, state_ms, last_ms, acc, bump_ms;
 static uint32_t race_ticks, lap_start, last_lap, player_time;
@@ -684,7 +690,7 @@ static SMALL void band_disc(uint16_t *buf, int top, int cx, int cy, int r, uint1
             if (x >= 0 && x < W) out[x] = shadow ? DARKEN(out[x]) : color;
     }
 }
-static SMALL uint32_t noise(int x, int y)
+static inline __attribute__((always_inline)) uint32_t noise(int x, int y)
 {
     uint32_t h = (uint32_t)x * 73856093U ^ (uint32_t)y * 19349663U;
     h ^= h >> 13;
@@ -692,7 +698,7 @@ static SMALL uint32_t noise(int x, int y)
 }
 /* Surface colour at world pixel (wx, wy): d is the centreline distance in
  * 1/32 px, s the arc-length position (only read on the road and curbs). */
-static SMALL uint16_t ground_color(int wx, int wy, int d, int s)
+static inline __attribute__((always_inline)) uint16_t ground_color(int wx, int wy, int d, int s)
 {
     const int L = track_len_i;
     if (d < (ROAD + CURB) * 32) {
@@ -859,6 +865,7 @@ static SMALL void band_progress(uint16_t *buf, int top)
 }
 static SMALL void band_hud(uint16_t *buf, int top)
 {
+    if (perf_show) band_label(buf, top, 6, 40, perf_text, 1, CYAN);
     if (hud.state == TITLE) {
         band_shade(buf, top, 14, 30, 212, 182);
         band_center(buf, top, 40, "FM-1", 5, CYAN);
@@ -1013,11 +1020,11 @@ static SMALL void snapshot(uint32_t now)
 }
 static SMALL void render(void)
 {
-    uint32_t started = fm1_millis();
+    uint32_t started = fm1_millis(), waiting = 0, wait_from = 0;
     for (unsigned work = 0; work < BANDS;) {
         if (band >= BANDS) {
             uint32_t now = fm1_millis();
-            if (now - frame_start < FRAME_MS) return;
+            if (now - frame_start < FRAME_MS) break;
             frame_start = now;
             band = 0;
             band_ready = 0;
@@ -1029,17 +1036,34 @@ static SMALL void render(void)
         }
         int pending = fm1_screen_pending();
         if (pending > 0) {
-            if (fm1_millis() - started >= BUDGET_MS) return;
+            if (!waiting) { waiting = 1; wait_from = fm1_millis(); }
+            if (fm1_millis() - started >= BUDGET_MS) break;
             continue;
         }
+        if (waiting) { perf_wait += fm1_millis() - wait_from; waiting = 0; }
         /* The DMA borrows this buffer; the next band is drawn into the other one. */
         (void)fm1_screen_submit(0, band * ROWS, W, ROWS, bands[buf_index], W * ROWS);
         buf_index ^= 1U;
         band_ready = 0;
-        ++band;
+        if (++band == BANDS) ++perf_frames;
         ++work;
-        if (fm1_millis() - started >= BUDGET_MS) return;
+        if (fm1_millis() - started >= BUDGET_MS) break;
     }
+    uint32_t now = fm1_millis();
+    if (waiting) perf_wait += now - wait_from;
+    perf_busy += now - started;
+}
+static SMALL void perf_tick(uint32_t now)
+{
+    ++perf_polls;
+    if (now - perf_since < 1000U) return;
+    char *p = perf_text;
+    *p++ = 'F'; p = put_number(p, perf_frames, 1);
+    p = put_text(p, " P"); p = put_number(p, perf_polls, 1);
+    p = put_text(p, " B"); p = put_number(p, perf_busy, 1);
+    p = put_text(p, " W"); put_number(p, perf_wait, 1);
+    perf_since = now;
+    perf_frames = perf_polls = perf_busy = perf_wait = 0;
 }
 static SMALL void lights(unsigned on)
 {
@@ -1126,6 +1150,7 @@ SMALL int racer_control(const struct fm1_controls *controls, uint32_t now)
         band = BANDS; /* restart the frame so it is not drawn half in each view */
         frame_start = now - FRAME_MS;
     }
+    if (pressed & BIT(BTN_SEL)) perf_show ^= 1U;
     unsigned start = (pressed & BIT(BTN_PLAY)) || (key_down & KEYS_GAS);
     if (start && (state == TITLE || (state == FINISHED && now - state_ms >= 1500U))) {
         reset_grid(0);
@@ -1153,6 +1178,7 @@ SMALL int racer_control(const struct fm1_controls *controls, uint32_t now)
     }
     sfx_run(now);
     lights(1);
+    perf_tick(now);
     render();
     return 1;
 }
