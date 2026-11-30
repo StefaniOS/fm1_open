@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 #include "fm_patch.h"
 #include "edition.h"
-#ifdef FM1_LEAN_FACTORY
-/* FM-1 GP edition: factory voice 1 (PIANO 1) stands in for every program of a
+#ifdef FM1_LEAN_VOICES
+/* Lean voice build: factory voice 1 (PIANO 1) stands in for every program of a
  * voice library group that was never saved. See edition.h. */
 static FM1_DSP_DATA const uint8_t fallback_voice[128] = {
     95,29,20,50,99,95,0,0,41,0,19,0,115,24,79,2,

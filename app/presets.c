@@ -6,8 +6,8 @@
 #include "edition.h"
 #include <string.h>
 
-#ifdef FM1_LEAN_FACTORY
-/* FM-1 GP edition: the FACTORY bank is empty on the device. See edition.h. */
+#ifdef FM1_LEAN_PROJECTS
+/* Game edition: the FACTORY bank is empty on the device. See edition.h. */
 const char *groove_factory_name(unsigned index) { (void)index; return NULL; }
 int groove_factory_build(unsigned index, struct groove_project *p)
 {
