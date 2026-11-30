@@ -4,7 +4,7 @@ name: Firmware
 
 on:
   push:
-    branches: [fm1-gp]
+    branches: [fm1-gp, stock-size]
   workflow_dispatch:
 
 permissions:
