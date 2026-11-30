@@ -2582,8 +2582,15 @@ void groove_screen_control(void)
     /* HOME+REC opens FM-1 GP. The game owns the panel until HOME is pressed;
      * the sequencer and MASTER keep running underneath it. */
     const uint32_t racer_combo = BUTTON(HOME) | BUTTON(REC);
-    if (!racer_active() && (controls.buttons & racer_combo) == racer_combo &&
-        (controls.buttons & ~previous_buttons & racer_combo)) {
+    unsigned racer_start = (controls.buttons & racer_combo) == racer_combo &&
+                           (controls.buttons & ~previous_buttons & racer_combo);
+#ifdef FM1_OPEN_WEB
+    /* The browser simulator opens straight into the game once, after the
+     * startup logo; HOME still returns to the synth. The device does not. */
+    static unsigned racer_autostart = 1;
+    if (racer_autostart && !boot_active) { racer_autostart = 0; racer_start = 1; }
+#endif
+    if (!racer_active() && racer_start) {
         (void)release_keys();
         for (unsigned led = 0; led < 41; ++led) fm1_led_set(led, 0);
         racer_enter(groove_midi_input_channel(track), controls.buttons);
