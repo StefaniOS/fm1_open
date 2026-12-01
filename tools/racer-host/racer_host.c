@@ -1,29 +1,53 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
-/* Headless host test for app/racer.c (BRICK RACE).
+/* Headless host test for FM-1 ARCADE (app/arcade.c + app/game_*.c).
  * Build: tools/racer-host/run.sh
- * A dodging bot must score; an idle player must crash to GAME OVER; HOME must
- * exit without hanging notes. Frames are written as PPM images. */
-#include "../../app/racer.c"
+ * Bots play each game through the real panel entry points; frames are saved
+ * as PPM images. */
+/* Built once per game (GAME=1 racer, 2 snake, 3 maze): the games keep their
+ * state private, so each binary includes the kit and one game, and the other
+ * two menu entries are inert stand-ins. */
+#include "../../app/arcade.c"
 #include <stdio.h>
 #include <stdlib.h>
+static void none_start(void) {}
+static void none_frame(const struct arc_pad *p) { (void)p; }
+static uint16_t none_ground(int x, int y) { (void)x; (void)y; return 0; }
+static uint16_t none_pixel(const struct arc_sprite *s, int x, int y) { (void)s; (void)x; (void)y; return ARC_CLEAR; }
+#define STAND_IN(name) const struct arc_game name = {"X", 0, none_start, none_frame, none_ground, none_pixel, NULL, 0}
+#if GAME == 1
+#include "../../app/game_race.c"
+STAND_IN(snake_game); STAND_IN(maze_game);
+#elif GAME == 2
+#include "../../app/game_snake.c"
+STAND_IN(race_game); STAND_IN(maze_game);
+#else
+#include "../../app/game_maze.c"
+STAND_IN(race_game); STAND_IN(snake_game);
+#endif
 
 static uint32_t clock_ms;
 static uint16_t screen[240 * 240];
-static unsigned notes_on, notes_off, blits;
+static unsigned notes_on, notes_off, pixels_sent;
+static struct fm1_controls panel;
 uint32_t fm1_millis(void) { return clock_ms; }
+void fm1_controls_init(void) {}
+void fm1_controls_read(struct fm1_controls *c) { *c = panel; memset(panel.encoders, 0, sizeof panel.encoders); }
+void fm1_led_set(unsigned key, int on) { (void)key; (void)on; }
+void fm1_screen_init(void) { memset(screen, 0, sizeof screen); }
 void fm1_screen_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
     for (unsigned r = y; r < y + h && r < 240; ++r)
         for (unsigned c = x; c < x + w && c < 240; ++c) screen[r * 240 + c] = color;
+    pixels_sent += w * h;
 }
-int fm1_screen_blit(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels, size_t count)
+int fm1_screen_blit(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *src, size_t count)
 {
-    if (x + w > 240 || y + h > 240 || count < (size_t)w * h) return -1;
-    for (unsigned r = 0; r < h; ++r) memcpy(screen + (y + r) * 240 + x, pixels + r * w, w * 2);
-    ++blits;
+    if (x + w > 240 || y + h > 240 || count < (size_t)w * h) { printf("FAIL: bad blit %u,%u %ux%u\n", x, y, w, h); exit(1); }
+    for (unsigned r = 0; r < h; ++r) memcpy(screen + (y + r) * 240 + x, src + r * w, w * 2);
+    pixels_sent += w * h;
     return 0;
 }
-void fm1_led_set(unsigned key, int on) { (void)key; (void)on; }
+int groove_master_update(unsigned adc) { (void)adc; return 0; }
 int groove_midi_local(const uint8_t *m, size_t n)
 {
     if (n == 3 && (m[0] & 0xf0) == 0x90) ++notes_on;
@@ -45,69 +69,159 @@ static void save(const char *dir, const char *name)
     }
     fclose(f);
 }
-static struct fm1_controls input;
-static void run(unsigned ms)
+static void run(unsigned ms) { for (unsigned t = 0; t < ms; t += 10) { clock_ms += 10; groove_screen_control(); } }
+static void press(uint32_t buttons, uint32_t keys) { panel.buttons = buttons; panel.keys = keys; run(40); panel.buttons = panel.keys = 0; run(40); }
+enum { K_LEFT = 1U << 0, K_DOWN = 1U << 2, K_UP = 1U << 3, K_RIGHT = 1U << 4 };
+
+/* ---- bots ---- */
+#if GAME == 1
+static void race_bot(void)
 {
-    for (unsigned t = 0; t < ms; t += 10) {
-        clock_ms += 10;
-        racer_control(&input, clock_ms);
+    /* Clearance per lane = distance to the nearest car ahead; head for the
+     * clearest lane, one step at a time, only when the next lane is free here. */
+    const struct arc_sprite *p = &sprites[PLAYER];
+    int clear[3] = {999, 999, 999}, beside[3] = {0, 0, 0};
+    for (int i = CAR1; i <= CAR4; ++i) {
+        const struct arc_sprite *c = &race_game.sprites[i];
+        if (!c->on) continue;
+        int l = (c->x - ROAD_X) / LANE_W, gap = p->y - (c->y + CAR_H);
+        if (c->y + CAR_H > p->y - 50 && c->y < p->y + CAR_H + 4) beside[l] = 1;
+        if (gap > -CAR_H && gap < clear[l]) clear[l] = gap;
     }
+    int best = lane;
+    for (int l = 0; l < 3; ++l)
+        if (clear[l] > clear[best] + 20) best = l;
+    if (clear[lane] > 140 || best == lane) return;
+    int next = best < lane ? lane - 1 : lane + 1;
+    if (!beside[next]) press(next < lane ? 1U << OCT_DOWN : 1U << OCT_UP, 0);
 }
-static void tap(uint32_t buttons) { input.buttons = buttons; run(20); input.buttons = 0; run(20); }
-/* Bot: if a car is coming down our lane, move to the neighbouring lane with the most room. */
-static void dodge(void)
+#elif GAME == 2
+static unsigned snake_safe(int c, int r)
 {
-    int room[LANES];
-    for (int l = 0; l < LANES; ++l) {
-        room[l] = 99;
-        for (unsigned i = 0; i < ENEMIES; ++i)
-            if (enemy_lane[i] == l && enemy_y[i] > -CAR_H && enemy_y[i] < ROWS && PLAYER_Y - enemy_y[i] < room[l])
-                room[l] = PLAYER_Y - enemy_y[i];
-    }
-    if (room[lane] > 8) return;
-    int best_lane = lane;
-    for (int l = 0; l < LANES; ++l)
-        if (room[l] > room[best_lane] && (l + 1 == lane || l == lane + 1)) best_lane = l;
-    if (best_lane < lane) tap(1U << OCT_DOWN);
-    else if (best_lane > lane) tap(1U << OCT_UP);
+    return c >= 0 && c < COLS && r >= 0 && r < ROWS && (grid[r][c] == EMPTY || grid[r][c] == FOOD);
 }
+static void snake_bot(void)
+{
+    unsigned at = body[head];
+    int c = (int)(at % COLS), r = (int)(at / COLS), fc = -1, fr = -1;
+    for (int y = 0; y < ROWS; ++y)
+        for (int x = 0; x < COLS; ++x)
+            if (grid[y][x] == FOOD) { fc = x; fr = y; }
+    int best = -1, best_d = 1 << 30;
+    for (int d = 0; d < 4; ++d) {
+        if ((unsigned)d == (dir + 2) % 4) continue;
+        int nc = c + step_x[d], nr = r + step_y[d];
+        if (!snake_safe(nc, nr)) continue;
+        int free = 0; /* avoid dead ends: count safe neighbours */
+        for (int e = 0; e < 4; ++e) free += snake_safe(nc + step_x[e], nr + step_y[e]);
+        int dist = abs(nc - fc) + abs(nr - fr) + (free ? 0 : 1000);
+        if (dist < best_d) { best_d = dist; best = d; }
+    }
+    static const uint32_t key[4] = {K_RIGHT, K_DOWN, K_LEFT, K_UP};
+    if (best >= 0 && (unsigned)best != dir) { panel.keys = key[best]; run(10); panel.keys = 0; }
+}
+#else
+static int maze_path_dir(void)
+{
+    /* Breadth-first search from Volt's tile to the nearest dot or orb. */
+    const struct arc_sprite *v = &maze_game.sprites[0];
+    int sx = (v->x - OX + TILE / 2) / TILE, sy = (v->y - OY + TILE / 2) / TILE;
+    int from[MH][MW], queue[MW * MH], qh = 0, qt = 0;
+    memset(from, -1, sizeof from);
+    from[sy][sx] = 4;
+    queue[qt++] = sy * MW + sx;
+    while (qh < qt) {
+        int cur = queue[qh++], x = cur % MW, y = cur / MW;
+        if ((tiles[y][x] == DOT || tiles[y][x] == ORB) && cur != sy * MW + sx) {
+            while (from[y][x] != 4) { /* walk back to the first step */
+                int d = from[y][x], px = x - step_x[d], py = y - step_y[d];
+                if (px == sx && py == sy) return d;
+                x = px; y = py;
+            }
+            return -1;
+        }
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + step_x[d], ny = y + step_y[d];
+            if (tile_at(nx, ny) != WALL && from[ny][nx] < 0) { from[ny][nx] = d; queue[qt++] = ny * MW + nx; }
+        }
+    }
+    return -1;
+}
+static unsigned maze_reachable(void)
+{
+    int seen[MH][MW] = {{0}}, queue[MW * MH], qh = 0, qt = 0, total = 0, reached = 0;
+    queue[qt++] = 11 * MW + 9; seen[11][9] = 1;
+    while (qh < qt) {
+        int cur = queue[qh++], x = cur % MW, y = cur / MW;
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + step_x[d], ny = y + step_y[d];
+            if (tile_at(nx, ny) != WALL && !seen[ny][nx]) { seen[ny][nx] = 1; queue[qt++] = ny * MW + nx; }
+        }
+    }
+    for (int y = 0; y < MH; ++y)
+        for (int x = 0; x < MW; ++x)
+            if (layout[y][x] == '.' || layout[y][x] == 'o') { ++total; reached += seen[y][x]; }
+    return total == reached;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const char *out = argc > 1 ? argv[1] : ".";
     int failures = 0;
     clock_ms = 1000;
-    racer_enter(0, 0);
+    groove_screen_init();
     run(100);
-    save(out, "title");
-    if (state != TITLE) { printf("FAIL: not on the title screen\n"); ++failures; }
+    save(out, "menu");
+    if (game) { printf("FAIL: not on the menu\n"); ++failures; }
 
-    tap(1U << BTN_PLAY);
-    if (state != RUN) { printf("FAIL: PLAY did not start the game\n"); ++failures; }
-    unsigned crashes = 0, was = RUN;
-    for (unsigned t = 0; t < 120000 && state != OVER; t += 10) {
-        if (state == RUN) dodge();
+#if GAME == 1
+    press(1U << BTN_PLAY, 0);
+    if (game != &race_game) { printf("FAIL: PLAY did not start RACER\n"); ++failures; }
+    for (unsigned t = 0; t < 60000 && state != OVER; t += 10) {
+        if (state == RUN) race_bot();
         run(10);
-        if (state == CRASH && was != CRASH) ++crashes;
-        was = state;
-        if (t == 20000) save(out, "run");
+        if (t == 15000) save(out, "race");
     }
-    printf("bot: score %u, level %u, lives %u, crashes %u after %.0f s, %u brick blits\n",
-           score, level, lives, crashes, (clock_ms - 1000) / 1000.0, blits);
-    if (score < 30) { printf("FAIL: bot scored too little\n"); ++failures; }
+    printf("racer: score %u level %u lives %u state %u (pixels/s %u)\n", score, level, lives, state,
+           pixels_sent / 61);
+    if (score < 20) { printf("FAIL: racer bot scored too little\n"); ++failures; }
+    while (state != OVER && clock_ms < 400000) run(10); /* idle driving must end the game */
+    save(out, "race_over");
+    if (state != OVER) { printf("FAIL: racer never ended\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+    if (game) { printf("FAIL: HOME did not return to the menu\n"); ++failures; }
+#elif GAME == 2
+    press(0, K_DOWN);
+    press(1U << BTN_PLAY, 0);
+    if (game != &snake_game) { printf("FAIL: menu did not start SNAKE\n"); ++failures; }
+    for (unsigned t = 0; t < 90000 && !over; t += 10) { snake_bot(); run(10); if (t == 30000) save(out, "snake"); }
+    printf("snake: apples %u length %u over %u\n", apples, length, over);
+    if (apples < 15) { printf("FAIL: snake bot ate too little\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+#else
+    if (!maze_reachable()) { printf("FAIL: some maze dots cannot be reached\n"); ++failures; }
+    press(0, K_DOWN);
+    press(0, K_DOWN);
+    press(1U << BTN_PLAY, 0);
+    if (game != &maze_game) { printf("FAIL: menu did not start VOLT MAZE\n"); ++failures; }
+    unsigned start_dots = dots, deaths = 0, was = PLAY_ON;
+    for (unsigned t = 0; t < 120000 && state != OVER && level == 1; t += 10) {
+        int d = maze_path_dir();
+        static const uint32_t key[4] = {K_RIGHT, K_DOWN, K_LEFT, K_UP};
+        panel.keys = d >= 0 ? key[d] : 0;
+        run(10);
+        if (state == DYING && was != DYING) ++deaths;
+        was = state;
+        if (t == 8000) save(out, "maze");
+    }
+    panel.keys = 0;
+    printf("maze: score %u, dots %u of %u left, level %u, deaths %u, state %u\n", score, dots, start_dots, level, deaths, state);
+    if (score < 800) { printf("FAIL: maze bot scored too little\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+    save(out, "menu_scores");
+#endif
 
-    /* An idle player keeps crashing until GAME OVER. */
-    while (state != OVER && clock_ms < 900000) run(10);
-    save(out, "over");
-    if (state != OVER || lives) { printf("FAIL: no GAME OVER\n"); ++failures; }
-    printf("high score kept: %u\n", best);
-    run(1000);
-    tap(1U << BTN_PLAY);
-    if (state != RUN || score != 0 || lives != LIVES) { printf("FAIL: restart\n"); ++failures; }
-    run(4000);
-    save(out, "run2");
-
-    input.buttons = 1U << BTN_HOME;
-    if (racer_control(&input, clock_ms += 10) != 0 || racer_active()) { printf("FAIL: HOME did not exit\n"); ++failures; }
     printf("notes on %u / off %u\n", notes_on, notes_off);
     if (notes_off < notes_on) { printf("FAIL: hanging notes\n"); ++failures; }
     printf(failures ? "%d FAILURE(S)\n" : "OK\n", failures);

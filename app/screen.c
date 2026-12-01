@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
+#include "edition.h"
+#ifndef FM1_ARCADE /* the arcade edition replaces this synth UI (app/arcade.c) */
 #include "instrument.h"
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
-#include "racer.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -2579,33 +2580,6 @@ void groove_screen_control(void)
         notice = master_notice;
         notice_until = now + 1200U;
     }
-    /* HOME+REC opens FM-1 GP. The game owns the panel until HOME is pressed;
-     * the sequencer and MASTER keep running underneath it. */
-    const uint32_t racer_combo = BUTTON(HOME) | BUTTON(REC);
-    unsigned racer_start = (controls.buttons & racer_combo) == racer_combo &&
-                           (controls.buttons & ~previous_buttons & racer_combo);
-#ifdef FM1_OPEN_WEB
-    /* The browser simulator opens straight into the game once, after the
-     * startup logo; HOME still returns to the synth. The device does not. */
-    static unsigned racer_autostart = 1;
-    if (racer_autostart && !boot_active) { racer_autostart = 0; racer_start = 1; }
-#endif
-    if (!racer_active() && racer_start) {
-        (void)release_keys();
-        for (unsigned led = 0; led < 41; ++led) fm1_led_set(led, 0);
-        racer_enter(groove_midi_input_channel(track), controls.buttons);
-    }
-    if (racer_active()) {
-        if (!racer_control(&controls, now)) {
-            led_cache = 0;
-            button_led_cache = 0;
-            page = music_page = OVERVIEW;
-            saved_cache.shown_page = ~0U;
-        }
-        previous_buttons = controls.buttons;
-        previous_keys = controls.keys;
-        return;
-    }
     if (now - health_at >= 500U) {
         struct fm1_engine_stats health;
         fm1_engine_stats_read(&health);
@@ -3000,3 +2974,4 @@ static void algorithm_draw(unsigned algorithm, unsigned muted)
         number(x + 8, y + 3, i + 1, 1, 1, muted & (1U << i) ? DIM : BACK, bg);
     }
 }
+#endif /* FM1_ARCADE */
