@@ -337,13 +337,15 @@ int main(int argc, char **argv)
     save(out, "jump");
     int furthest = 0;
     unsigned mismatches = 0, scroll_frames = 0, scroll_pixels = 0, worst = 0;
+    int fastest = 0;
     static uint16_t copy[240 * 240];
     for (unsigned t = 0; t < 120000 && state != OVER && level == 1; t += 10) {
         jump_bot();
         int before = cam;
-        unsigned sent = pixels_sent;
+        unsigned sent = pixels_sent, was = state, was_level = level;
         run(10);
         if (cam != before && state == PLAY_ON) {
+            if (was == PLAY_ON && was_level == level && abs(cam - before) > fastest) fastest = abs(cam - before);
             ++scroll_frames; scroll_pixels += pixels_sent - sent;
             if (pixels_sent - sent > worst) worst = pixels_sent - sent;
         }
@@ -370,6 +372,8 @@ int main(int argc, char **argv)
            scroll_frames ? scroll_pixels / scroll_frames : 0, worst, ARC_W * (ARC_H - ARC_HUD));
     if (mismatches) { printf("FAIL: %u scrolled frames differ from a full redraw\n", mismatches); ++failures; }
     if (!scroll_frames) { printf("FAIL: the camera never moved\n"); ++failures; }
+    printf("jump camera: at most %d px per frame (Pip runs %d.%d)\n", fastest, RUN / 16, RUN % 16 * 10 / 16);
+    if (fastest > 3) { printf("FAIL: the camera moves faster than Pip\n"); ++failures; }
     if (furthest < 3 && level == 1) { printf("FAIL: Pip bot could not get through level 1\n"); ++failures; }
     press(1U << BTN_HOME, 0);
     save(out, "menu_all");

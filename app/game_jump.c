@@ -12,10 +12,13 @@
 #include <string.h>
 
 enum { TILE = 16, SW = 15, SH = 13, SCREENS = 4, MAPW = SW * SCREENS, OY = 26, LEVELS = 2, ENEMIES = 6, LIVES = 3 };
-/* Camera: it looks CAM_LEAD px ahead of Pip in the running direction, moves
- * at most CAM_SPEED px per frame, and Pip never gets closer than
- * CAM_EDGE px to the left or right edge of the screen. */
-enum { CAM_LEAD = 40, CAM_SPEED = 4, CAM_EDGE = 48, CAM_MAX = MAPW * TILE - ARC_W };
+/* Camera (in 1/16 px): it stays still while Pip moves inside a dead zone
+ * CAM_ZONE px either side of its aim, and once Pip pushes past an edge it
+ * moves exactly as fast as Pip, never faster. The aim sits CAM_LEAD px
+ * behind the centre in the running direction, so more of the way ahead
+ * shows; after a turn it drifts across by CAM_DRIFT/16 px per frame instead
+ * of swinging the view. */
+enum { CAM_LEAD = 28, CAM_ZONE = 14, CAM_DRIFT = 8, CAM_MAX = MAPW * TILE - ARC_W };
 enum { PIP, SPRITES = 1 + ENEMIES };
 enum { PLAY_ON, DYING, CLEAR, OVER };
 /* Motion in 1/16 pixel. */
@@ -32,7 +35,7 @@ static char map[SH][MAPW];
 static struct arc_sprite sprites[SPRITES];
 static struct { int16_t x, y; int8_t dir; uint8_t state, timer; } slug[ENEMIES]; /* state: 0 none, 1 walking, 2 squashed */
 static int px, py, vx, vy, start_x, start_y; /* Pip: world position and speed, 1/16 px */
-static int cam, facing, on_ground, jump_held, anim; /* cam: world x of the screen's left edge */
+static int cam, cam_fine, lead, facing, on_ground, jump_held, anim; /* cam: world x of the screen's left edge; cam_fine and lead in 1/16 px */
 static unsigned score, lives, level, state, timer, slugs;
 
 static ARC_SMALL char tile(int tx, int ty)
@@ -66,9 +69,13 @@ static uint16_t ground(int x, int y)
         return wood;
     }
     case '*': {
+        /* A gold gem with a dark rim, so it stands out on the sky. */
         int d = (lx < 8 ? 7 - lx : lx - 8) + (ly < 8 ? 7 - ly : ly - 8);
-        if (d <= 6) return d <= 2 && lx < 8 && ly < 8 ? ARC_INK : RGB(80, 230, 230);
-        return sky;
+        if (d > 7) return sky;
+        if (d >= 6) return RGB(120, 60, 0);
+        if (d <= 2 && lx < 8 && ly < 8) return ARC_INK;
+        if (lx < 8 && ly < 8) return RGB(255, 236, 120);
+        return lx >= 8 && ly >= 8 ? RGB(230, 140, 10) : RGB(255, 196, 30);
     }
     case '^':
         if (ly >= 8) {
@@ -132,17 +139,22 @@ static ARC_SMALL void hud(void)
     arc_number(right + 9, lives);
     arc_hud(left, right);
 }
-/* Where the camera wants to be: Pip a little behind the centre, so more of
- * the way ahead shows. */
-static ARC_SMALL int cam_goal(void)
+/* Places the camera for Pip's position and the current lead, in 1/16 px:
+ * snap puts Pip right on its aim, otherwise Pip may roam the dead zone. */
+static ARC_SMALL void aim_camera(int snap)
 {
-    int goal = (px >> 4) + TILE / 2 - ARC_W / 2 + facing * CAM_LEAD;
-    return goal < 0 ? 0 : goal > CAM_MAX ? CAM_MAX : goal;
+    int centre = px + (TILE / 2 << 4), aim = (ARC_W / 2 << 4) - lead, zone = snap ? 0 : CAM_ZONE << 4;
+    if (centre - cam_fine > aim + zone) cam_fine = centre - aim - zone;
+    if (centre - cam_fine < aim - zone) cam_fine = centre - aim + zone;
+    if (cam_fine < 0) cam_fine = 0;
+    if (cam_fine > CAM_MAX << 4) cam_fine = CAM_MAX << 4;
 }
 /* Places every sprite for the camera and redraws the whole playfield. */
 static ARC_SMALL void show_all(void)
 {
-    cam = cam_goal();
+    lead = facing * CAM_LEAD << 4;
+    aim_camera(1);
+    cam = cam_fine >> 4;
     sprites[PIP].x = (int16_t)((px >> 4) - cam);
     sprites[PIP].y = (int16_t)((py >> 4) + OY);
     for (unsigned i = 0; i < ENEMIES; ++i) {
@@ -166,15 +178,10 @@ static ARC_SMALL int plain(int tx, int ty)
  * old and new place on the screen, plus a thin strip where sky meets dirt. */
 static ARC_SMALL void follow(void)
 {
-    int goal = cam_goal(), x = px >> 4;
-    int step = goal - cam;
-    if (step > CAM_SPEED) step = CAM_SPEED;
-    if (step < -CAM_SPEED) step = -CAM_SPEED;
-    int to = cam + step;
-    if (x - to > ARC_W - CAM_EDGE - TILE) to = x - (ARC_W - CAM_EDGE - TILE); /* never let Pip outrun it */
-    if (x - to < CAM_EDGE) to = x - CAM_EDGE;
-    if (to < 0) to = 0;
-    if (to > CAM_MAX) to = CAM_MAX;
+    int want = facing * CAM_LEAD << 4;
+    lead += want > lead ? (want - lead < CAM_DRIFT ? want - lead : CAM_DRIFT) : want < lead ? -(lead - want < CAM_DRIFT ? lead - want : CAM_DRIFT) : 0;
+    aim_camera(0);
+    int to = cam_fine >> 4;
     if (to == cam) return;
     int low = to < cam ? to : cam, high = to < cam ? cam : to;
     for (int ty = 0; ty < SH; ++ty)
