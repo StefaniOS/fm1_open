@@ -16,37 +16,54 @@ static uint16_t none_pixel(const struct arc_sprite *s, int x, int y) { (void)s; 
 #define STAND_IN(name) const struct arc_game name = {"X", 0, none_start, none_frame, none_ground, none_pixel, NULL, 0}
 #if GAME == 1
 #include "../../app/game_race.c"
-STAND_IN(snake_game); STAND_IN(maze_game); STAND_IN(pong_game);
-#elif GAME == 2
-#include "../../app/game_snake.c"
-STAND_IN(race_game); STAND_IN(maze_game); STAND_IN(pong_game);
-#elif GAME == 3
-#include "../../app/game_maze.c"
-STAND_IN(race_game); STAND_IN(snake_game); STAND_IN(pong_game);
 #else
+STAND_IN(race_game);
+#endif
+#if GAME == 2
+#include "../../app/game_snake.c"
+#else
+STAND_IN(snake_game);
+#endif
+#if GAME == 3
+#include "../../app/game_maze.c"
+#else
+STAND_IN(maze_game);
+#endif
+#if GAME == 4
 #include "../../app/game_pong.c"
-STAND_IN(race_game); STAND_IN(snake_game); STAND_IN(maze_game);
+#else
+STAND_IN(pong_game);
+#endif
+#if GAME == 5
+#include "../../app/game_ice.c"
+#else
+STAND_IN(ice_game);
+#endif
+#if GAME == 6
+#include "../../app/game_jump.c"
+#else
+STAND_IN(jump_game);
 #endif
 
 static uint32_t clock_ms;
-static uint16_t screen[240 * 240];
+static uint16_t lcd[240 * 240];
 static unsigned notes_on, notes_off, pixels_sent;
 static struct fm1_controls panel;
 uint32_t fm1_millis(void) { return clock_ms; }
 void fm1_controls_init(void) {}
 void fm1_controls_read(struct fm1_controls *c) { *c = panel; memset(panel.encoders, 0, sizeof panel.encoders); }
 void fm1_led_set(unsigned key, int on) { (void)key; (void)on; }
-void fm1_screen_init(void) { memset(screen, 0, sizeof screen); }
+void fm1_screen_init(void) { memset(lcd, 0, sizeof lcd); }
 void fm1_screen_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
     for (unsigned r = y; r < y + h && r < 240; ++r)
-        for (unsigned c = x; c < x + w && c < 240; ++c) screen[r * 240 + c] = color;
+        for (unsigned c = x; c < x + w && c < 240; ++c) lcd[r * 240 + c] = color;
     pixels_sent += w * h;
 }
 int fm1_screen_blit(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *src, size_t count)
 {
     if (x + w > 240 || y + h > 240 || count < (size_t)w * h) { printf("FAIL: bad blit %u,%u %ux%u\n", x, y, w, h); exit(1); }
-    for (unsigned r = 0; r < h; ++r) memcpy(screen + (y + r) * 240 + x, src + r * w, w * 2);
+    for (unsigned r = 0; r < h; ++r) memcpy(lcd + (y + r) * 240 + x, src + r * w, w * 2);
     pixels_sent += w * h;
     return 0;
 }
@@ -65,7 +82,7 @@ static void save(const char *dir, const char *name)
     if (!f) { perror(path); exit(1); }
     fprintf(f, "P6\n240 240\n255\n");
     for (unsigned i = 0; i < 240 * 240; ++i) {
-        uint16_t p = screen[i];
+        uint16_t p = lcd[i];
         unsigned char rgb[3] = {(unsigned char)((p >> 11) * 255 / 31), (unsigned char)(((p >> 5) & 63) * 255 / 63),
                                 (unsigned char)((p & 31) * 255 / 31)};
         fwrite(rgb, 1, 3, f);
@@ -153,7 +170,7 @@ static int maze_path_dir(void)
 static unsigned maze_reachable(void)
 {
     int seen[MH][MW] = {{0}}, queue[MW * MH], qh = 0, qt = 0, total = 0, reached = 0;
-    queue[qt++] = 11 * MW + 9; seen[11][9] = 1;
+    queue[qt++] = 11 * MW + 7; seen[11][7] = 1;
     while (qh < qt) {
         int cur = queue[qh++], x = cur % MW, y = cur / MW;
         for (int d = 0; d < 4; ++d) {
@@ -166,13 +183,33 @@ static unsigned maze_reachable(void)
             if (layout[y][x] == '.' || layout[y][x] == 'o') { ++total; reached += seen[y][x]; }
     return total == reached;
 }
-#else
+#elif GAME == 4
 /* Pong bot: keep the paddle centre on the ball, a little slow to react. */
 static void pong_bot(void)
 {
     const struct arc_sprite *p = &sprites[YOU];
     int diff = (by >> 8) + BALL / 2 - (p->y + PADDLE_H / 2);
     panel.keys = vx < 0 && (diff > 6 || diff < -6) ? (diff > 0 ? K_DOWN : K_UP) : 0;
+}
+#elif GAME == 5
+/* Ice bot: keep the paddle under the ball, aiming slightly off centre. */
+static void ice_bot(void)
+{
+    const struct arc_sprite *p = &sprites[PADDLE];
+    int diff = (bx >> 8) + BALL / 2 - (p->x + PADDLE_W / 2) + 6;
+    panel.keys = diff > 4 ? K_RIGHT : diff < -4 ? K_LEFT : 0;
+    panel.buttons = state == AIM ? 1U << BTN_PLAY : 0;
+}
+#else
+/* Pip bot: run right; jump at walls, gaps, spikes and slugs ahead. */
+static void jump_bot(void)
+{
+    int x = px >> 4, y = py >> 4, ahead = (x + 22) / TILE, foot = (y + 15) / TILE;
+    int need = solid(ahead, foot - 0) || !solid(ahead, foot + 1) || tile(ahead, foot) == '^' || tile(ahead, foot + 1) == '^';
+    for (unsigned i = 0; i < ENEMIES; ++i)
+        if (slug[i].state == 1 && slug[i].x > x - 8 && slug[i].x - x < 56 && slug[i].y / TILE == foot) need = 1;
+    panel.keys = K_RIGHT | (need && on_ground ? K_UP : 0);
+    if (!on_ground && vy < 0) panel.keys |= K_UP; /* hold for the full jump */
 }
 #endif
 
@@ -196,7 +233,7 @@ int main(int argc, char **argv)
     }
     printf("racer: score %u level %u lives %u state %u (pixels/s %u)\n", score, level, lives, state,
            pixels_sent / 61);
-    if (score < 20) { printf("FAIL: racer bot scored too little\n"); ++failures; }
+    if (score < 10 || lives < LIVES) { printf("FAIL: the first minute should be easy (score %u, lives %u)\n", score, lives); ++failures; }
     while (state != OVER && clock_ms < 400000) run(10); /* idle driving must end the game */
     save(out, "race_over");
     if (state != OVER) { printf("FAIL: racer never ended\n"); ++failures; }
@@ -231,21 +268,71 @@ int main(int argc, char **argv)
     if (score < 800) { printf("FAIL: maze bot scored too little\n"); ++failures; }
     press(1U << BTN_HOME, 0);
     save(out, "menu_scores");
-#else
-    press(0, K_UP); /* menu wraps: up from RACER lands on PING PONG */
+#elif GAME == 4
+    press(0, K_DOWN); press(0, K_DOWN); press(0, K_DOWN);
     press(1U << BTN_PLAY, 0);
     if (game != &pong_game) { printf("FAIL: menu did not start PING PONG\n"); ++failures; }
+    if (state != CHOOSE) { printf("FAIL: no 1/2 player choice\n"); ++failures; }
+    save(out, "pong_choose");
+    press(1U << BTN_PLAY, 0); /* 1 PLAYER is preselected */
     unsigned matches = 0, total_you = 0, total_cpu = 0;
     for (unsigned t = 0; t < 600000 && matches < 3; t += 10) {
         pong_bot();
         run(10);
         if (t == 5000) save(out, "pong");
-        if (state == DONE) { ++matches; total_you += you; total_cpu += cpu; save(out, "pong_done"); panel.keys = 0; press(1U << BTN_PLAY, 0); }
+        if (state == DONE) { ++matches; total_you += you; total_cpu += cpu; save(out, "pong_done"); panel.keys = 0; press(1U << BTN_PLAY, 0); if (matches < 3) press(1U << BTN_PLAY, 0); }
     }
     panel.keys = 0;
     printf("pong: %u matches, points you %u / fm1 %u\n", matches, total_you, total_cpu);
+    /* Two players: P1 on the low cross, P2 on the high cross, both played by bots. */
+    while (state != CHOOSE) run(10);
+    press(0, K_DOWN);
+    if (players != 2) { printf("FAIL: could not choose 2 players\n"); ++failures; }
+    press(1U << BTN_PLAY, 0);
+    for (unsigned t = 0; t < 300000 && state != DONE; t += 10) {
+        const struct arc_sprite *l = &sprites[YOU], *r = &sprites[CPU];
+        int ball = (by >> 8) + BALL / 2, dl = ball - (l->y + PADDLE_H / 2), dr = ball - (r->y + PADDLE_H / 2);
+        panel.keys = (vx < 0 && dl > 6 ? 1U << 2 : vx < 0 && dl < -6 ? 1U << 3 : 0) |
+                     (vx > 0 && dr > 6 ? 1U << 21 : vx > 0 && dr < -6 ? 1U << 22 : 0);
+        run(10);
+        if (t == 4000) save(out, "pong_2p");
+    }
+    panel.keys = 0;
+    printf("pong 2P: P1 %u / P2 %u, done %u\n", you, cpu, state == DONE);
+    if (state != DONE) { printf("FAIL: 2-player match did not finish\n"); ++failures; }
     if (matches < 3) { printf("FAIL: matches did not finish\n"); ++failures; }
     if (total_you < 3) { printf("FAIL: the bot could not score\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+#elif GAME == 5
+    for (int i = 0; i < 4; ++i) press(0, K_DOWN);
+    press(1U << BTN_PLAY, 0);
+    if (game != &ice_game) { printf("FAIL: menu did not start ICE BREAKER\n"); ++failures; }
+    unsigned start_blocks = blocks;
+    for (unsigned t = 0; t < 180000 && state != OVER && level == 1; t += 10) {
+        ice_bot();
+        run(10);
+        if (t == 6000) save(out, "ice");
+    }
+    panel.keys = panel.buttons = 0;
+    printf("ice: score %u, level %u, blocks %u of %u left, lives %u\n", score, level, blocks, start_blocks, lives);
+    if (level == 1 && blocks > start_blocks / 2) { printf("FAIL: ice bot broke too little\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+#else
+    press(0, K_UP);
+    press(1U << BTN_PLAY, 0);
+    if (game != &jump_game) { printf("FAIL: menu did not start PIP JUMP\n"); ++failures; }
+    run(1500);
+    if (!on_ground || screen != 0) { printf("FAIL: Pip does not stand on the start floor\n"); ++failures; }
+    save(out, "jump");
+    int furthest = 0;
+    for (unsigned t = 0; t < 120000 && state != OVER && level == 1; t += 10) {
+        jump_bot();
+        run(10);
+        if (screen > furthest) { furthest = screen; char name[16]; snprintf(name, sizeof name, "jump_s%d", screen); save(out, name); }
+    }
+    panel.keys = 0;
+    printf("jump: level %u, furthest screen %d, score %u, lives %u, state %u\n", level, furthest, score, lives, state);
+    if (furthest < 3 && level == 1) { printf("FAIL: Pip bot could not get through level 1\n"); ++failures; }
     press(1U << BTN_HOME, 0);
     save(out, "menu_all");
 #endif

@@ -23,6 +23,9 @@ enum { ARC_INK = RGB(236, 240, 246), ARC_DIM = RGB(120, 132, 150), ARC_PANEL = R
 struct arc_pad {
     uint8_t left, right, up, down, fire;
     uint8_t hit_left, hit_right, hit_up, hit_down, hit_fire;
+    /* Two-player split: player 1 = low key cross (G#3 up, G3 down) or
+     * OCT- (up) / OCT+ (down); player 2 = high key cross (D#5 up, D5 down). */
+    uint8_t up1, down1, up2, down2;
 };
 struct arc_sprite { int16_t x, y; uint8_t w, h, kind, on; };
 
@@ -36,7 +39,7 @@ struct arc_game {
     struct arc_sprite *sprites;                      /* drawn in order, last on top */
     unsigned sprite_count;
 };
-extern const struct arc_game race_game, snake_game, maze_game, pong_game;
+extern const struct arc_game race_game, snake_game, maze_game, pong_game, ice_game, jump_game;
 
 /* Kit, for games running on the control task. */
 void arc_dirty(int x, int y, int w, int h);          /* recompose this area */

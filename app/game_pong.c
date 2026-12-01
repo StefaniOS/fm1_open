@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
-/* PING PONG: you (left, cyan) against the FM1 (right, amber). Move with
- * up/down on a key cross, or OCT- (up) and OCT+ (down). Where the ball meets
- * the paddle sets its angle; every rally hit speeds it up. First to 7 wins.
+/* PING PONG: 1 player against the FM1, or 2 players on one FM1.
+ * 1 player: move the left (cyan) paddle with up/down on either key cross, or
+ * OCT- (up) / OCT+ (down). 2 players: left paddle on the low cross
+ * (G#3 up, G3 down) or OCT-/OCT+, right (amber) paddle on the high cross
+ * (D#5 up, D5 down). Where the ball meets the paddle sets its angle; every
+ * rally hit speeds it up. First to 7 wins.
  * Only the two paddles and the ball are redrawn while playing. */
 #include "edition.h"
 #ifdef FM1_ARCADE
@@ -11,13 +14,14 @@
 enum { TOP = ARC_HUD + 2, BOTTOM = ARC_H - 2, PADDLE_W = 6, PADDLE_H = 36, BALL = 6,
        YOU_X = 10, CPU_X = ARC_W - 10 - PADDLE_W, WIN = 7 };
 enum { YOU, CPU, BALL_SPRITE, SPRITES };
-enum { SERVE, PLAY, DONE };
+enum { CHOOSE, SERVE, PLAY, DONE };
 enum { TABLE = RGB(14, 34, 58), TABLE_LINE = RGB(200, 215, 235) };
 
 static struct arc_sprite sprites[SPRITES];
 static int bx, by, vx, vy; /* ball, in 1/256 pixel */
 static unsigned you, cpu, state, timer, serve_to_cpu;
 static int cpu_aim; /* where on its paddle the FM1 tries to meet the ball this rally */
+static unsigned players = 1;
 
 static uint16_t ground(int x, int y)
 {
@@ -39,9 +43,20 @@ static uint16_t pixel(const struct arc_sprite *s, int x, int y)
 static ARC_SMALL void hud(void)
 {
     char left[12] = "YOU ", right[12] = "FM1 ";
+    if (players == 2) { memcpy(left, "P1  ", 4); memcpy(right, "P2  ", 4); }
     arc_number(left + 4, you);
     arc_number(right + 4, cpu);
     arc_hud(left, right);
+}
+/* Mode choice shown when the game starts and after each match. */
+static ARC_SMALL void choose_draw(void)
+{
+    arc_fill(30, 70, 180, 104, ARC_PANEL);
+    arc_fill(30, 70, 180, 3, ARC_AMBER);
+    arc_center(84, "PING PONG", 2, ARC_INK, ARC_PANEL);
+    arc_center(112, players == 1 ? "> 1 PLAYER <" : "  1 PLAYER  ", 2, players == 1 ? ARC_AMBER : ARC_DIM, ARC_PANEL);
+    arc_center(134, players == 2 ? "> 2 PLAYERS <" : "  2 PLAYERS  ", 2, players == 2 ? ARC_AMBER : ARC_DIM, ARC_PANEL);
+    arc_center(160, "UP/DOWN CHOOSE   PLAY START", 1, ARC_DIM, ARC_PANEL);
 }
 static ARC_SMALL void place_ball(void)
 {
@@ -53,7 +68,8 @@ static ARC_SMALL void serve(void)
     timer = 40;
     bx = (ARC_W / 2 - BALL / 2) << 8;
     by = ((TOP + BOTTOM) / 2 - BALL / 2) << 8;
-    vx = serve_to_cpu ? 640 : -640;
+    int speed = 420 + (int)(you + cpu) * 24; /* gentle first serves, livelier later */
+    vx = serve_to_cpu ? speed : -speed;
     vy = (int)arc_random(512) - 256;
     place_ball();
 }
@@ -70,6 +86,13 @@ static ARC_SMALL void start(void)
     sprites[BALL_SPRITE].on = 1;
     you = cpu = 0;
     serve_to_cpu = 0;
+    state = CHOOSE;
+    arc_hud("PING PONG", "");
+    arc_fill(0, ARC_HUD, ARC_W, ARC_H - ARC_HUD, TABLE);
+    choose_draw();
+}
+static ARC_SMALL void begin_match(void)
+{
     hud();
     arc_dirty(0, ARC_HUD, ARC_W, ARC_H - ARC_HUD);
     serve();
@@ -109,7 +132,8 @@ static ARC_SMALL void point(unsigned to_you)
     if (you == WIN || cpu == WIN) {
         state = DONE;
         arc_score(you);
-        arc_banner(you == WIN ? "YOU WIN!" : "FM1 WINS", "PLAY: NEW MATCH   HOME: MENU");
+        arc_banner(players == 2 ? (you == WIN ? "P1 WINS!" : "P2 WINS!") : you == WIN ? "YOU WIN!" : "FM1 WINS",
+                   "PLAY: NEW MATCH   HOME: MENU");
         if (you == WIN) arc_tune(72, 76, 84); else arc_tune(60, 55, 48);
         return;
     }
@@ -123,16 +147,31 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
         if (pad->hit_fire) start();
         return;
     }
-    int up = pad->up || pad->left, down = pad->down || pad->right;
-    move_paddle(&sprites[YOU], (down - up) * 5);
-    /* The FM1 follows the ball when it is coming, with a speed limit. */
+    if (state == CHOOSE) {
+        if (pad->hit_up || pad->hit_down || pad->hit_left || pad->hit_right) {
+            players = 3 - players;
+            arc_beep(0, 67, 30);
+            choose_draw();
+        }
+        if (pad->hit_fire) begin_match();
+        return;
+    }
+    if (players == 2) {
+        move_paddle(&sprites[YOU], (pad->down1 - pad->up1) * 5);
+        move_paddle(&sprites[CPU], (pad->down2 - pad->up2) * 5);
+    } else {
+        int up = pad->up || pad->left, down = pad->down || pad->right;
+        move_paddle(&sprites[YOU], (down - up) * 5);
+    }
     struct arc_sprite *c = &sprites[CPU];
-    /* It reacts once the ball crosses the net and has a top speed, so steep
-     * fast returns can beat it. */
-    int target = vx > 0 && bx >> 8 > ARC_W / 2 ? (by >> 8) + BALL / 2 - cpu_aim * 3 / 4 : (TOP + BOTTOM) / 2;
-    int diff = target - (c->y + PADDLE_H / 2), limit = 3 + (int)(you + cpu) / 6;
-    if (limit > 5) limit = 5;
-    move_paddle(c, diff > limit ? limit : diff < -limit ? -limit : diff);
+    if (players == 1) {
+        /* The FM1 reacts once the ball crosses the net and has a top speed,
+         * so steep fast returns can beat it. */
+        int target = vx > 0 && bx >> 8 > ARC_W / 2 ? (by >> 8) + BALL / 2 - cpu_aim * 3 / 4 : (TOP + BOTTOM) / 2;
+        int diff = target - (c->y + PADDLE_H / 2), limit = 2 + (int)(you + cpu) / 4;
+        if (limit > 5) limit = 5;
+        move_paddle(c, diff > limit ? limit : diff < -limit ? -limit : diff);
+    }
     if (state == SERVE) {
         if (--timer) return;
         state = PLAY;

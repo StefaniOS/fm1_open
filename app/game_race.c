@@ -120,12 +120,20 @@ static ARC_SMALL void crash(void)
     arc_beep(0, 43, 120); arc_beep(130, 38, 120); arc_beep(260, 31, 300);
     hud();
 }
-/* A new car in a random lane, never closing all three lanes at once. */
+/* Score needed for each level: the first levels last a while. */
+static const uint8_t level_score[] = {0, 10, 25, 45, 70, 100, 135, 175, 220};
+enum { LEVELS = sizeof level_score / sizeof level_score[0] };
+/* A new car in a random lane. Up to level 3 there is never more than one car
+ * in any stretch of road, so two lanes are always open; later two cars may
+ * share a row, but never all three lanes. */
 static ARC_SMALL void spawn(void)
 {
-    unsigned busy = 0;
+    unsigned busy = 0, window = level < 4 ? 170 : 100;
     for (int i = CAR1; i <= CAR4; ++i)
-        if (sprites[i].on && sprites[i].y < ARC_HUD + 100) busy |= 1U << ((sprites[i].x - ROAD_X) / LANE_W);
+        if (sprites[i].on && sprites[i].y < ARC_HUD + (int)window) {
+            if (level < 4) { spawn_gap = 20; return; }
+            busy |= 1U << ((sprites[i].x - ROAD_X) / LANE_W);
+        }
     for (int i = CAR1; i <= CAR4; ++i) {
         if (sprites[i].on) continue;
         int l = (int)arc_random(3);
@@ -133,9 +141,10 @@ static ARC_SMALL void spawn(void)
         if ((busy | (1U << l)) == 7U || (busy & (1U << l))) return;
         sprites[i].x = (int16_t)lane_x(l);
         sprites[i].y = -CAR_H;
-        own_speed[i - CAR1] = 2; /* one traffic speed keeps the gaps the spawn rule left */
+        own_speed[i - CAR1] = 1; /* one traffic speed keeps the gaps the spawn rule left */
         arc_show(&sprites[i], 1);
-        spawn_gap = 70 + (int)arc_random(60) - (int)level * 4;
+        spawn_gap = 150 - (int)level * 10 + (int)arc_random(60);
+        if (spawn_gap < 60) spawn_gap = 60;
         return;
     }
 }
@@ -158,7 +167,7 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
         clear_traffic();
         state = RUN;
     }
-    speed_px = 4 + (int)level / 2;
+    speed_px = 3 + (int)level / 2; /* 3 px per frame at level 1, up to 7 */
     if (pad->up || pad->fire) speed_px += speed_px / 2 + 1;
     if (pad->down) speed_px /= 2;
     scroll += speed_px;
@@ -188,7 +197,8 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
         if (y >= ARC_H) {
             arc_show(c, 0);
             ++score;
-            unsigned next = 1 + score / 10;
+            unsigned next = level;
+            while (next < LEVELS && score >= level_score[next]) ++next;
             if (next != level) { level = next; arc_tune(76, 79, 84); }
             else arc_beep(0, 84, 40);
             hud();

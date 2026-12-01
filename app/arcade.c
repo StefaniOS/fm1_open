@@ -19,8 +19,8 @@ enum { OCT_DOWN, OCT_UP, BTN_HOME = 8, BTN_PLAY = 12 };
 #define KEYS_RIGHT (BIT(4) | BIT(23))
 #define KEYS_ALL   (KEYS_LEFT | KEYS_DOWN | KEYS_UP | KEYS_RIGHT)
 
-static const struct arc_game *const games[] = {&race_game, &snake_game, &maze_game, &pong_game};
-enum { GAMES = sizeof games / sizeof games[0], MENU_Y = 84, CARD_H = 31 };
+static const struct arc_game *const games[] = {&race_game, &snake_game, &maze_game, &pong_game, &ice_game, &jump_game};
+enum { GAMES = sizeof games / sizeof games[0], MENU_Y = 44, CARD_H = 26 };
 static const struct arc_game *game;
 static unsigned selected, menu_drawn = ~0U, best[GAMES];
 static uint32_t prev_buttons, prev_keys, last_frame, seed = 0x5eed;
@@ -126,7 +126,9 @@ ARC_SMALL void arc_hud(const char *left, const char *right)
 {
     arc_fill(0, 0, ARC_W, ARC_HUD, ARC_PANEL);
     arc_text(6, 5, left, 2, ARC_INK, ARC_PANEL);
-    arc_text(ARC_W - 6 - arc_text_width(right, 2), 5, right, 2, game ? game->accent : ARC_CYAN, ARC_PANEL);
+    /* The right part drops to small text when both do not fit at full size. */
+    int scale = arc_text_width(left, 2) + arc_text_width(right, 2) + 18 > ARC_W ? 1 : 2;
+    arc_text(ARC_W - 6 - arc_text_width(right, scale), scale == 2 ? 5 : 9, right, scale, game ? game->accent : ARC_CYAN, ARC_PANEL);
 }
 ARC_SMALL void arc_banner(const char *title, const char *line)
 {
@@ -226,22 +228,22 @@ static ARC_SMALL void lights(void)
 }
 static ARC_SMALL void menu_card(unsigned i)
 {
-    int y = MENU_Y + (int)i * (CARD_H + 4);
+    int y = MENU_Y + (int)i * (CARD_H + 3);
     unsigned on = i == selected;
     uint16_t bg = on ? RGB(34, 42, 66) : ARC_PANEL, accent = games[i]->accent;
     arc_fill(16, y, 208, CARD_H, bg);
     arc_fill(16, y, on ? 6 : 3, CARD_H, on ? accent : RGB(60, 70, 96));
-    arc_text(32, y + 9, games[i]->name, 2, on ? ARC_INK : ARC_DIM, bg);
+    arc_text(32, y + 6, games[i]->name, 2, on ? ARC_INK : ARC_DIM, bg);
     char score[12];
     arc_number(score, best[i]);
-    arc_text(216 - arc_text_width(score, 1), y + 13, score, 1, on ? accent : ARC_DIM, bg);
+    arc_text(216 - arc_text_width(score, 1), y + 10, score, 1, on ? accent : ARC_DIM, bg);
 }
 static ARC_SMALL void menu_draw(void)
 {
     if (menu_drawn == ~0U) {
         arc_fill(0, 0, ARC_W, ARC_H, RGB(8, 10, 20));
-        arc_center(18, "FM-1", 5, ARC_CYAN, RGB(8, 10, 20));
-        arc_center(62, "ARCADE", 2, ARC_AMBER, RGB(8, 10, 20));
+        arc_text(30, 12, "FM-1", 3, ARC_CYAN, RGB(8, 10, 20));
+        arc_text(30 + arc_text_width("FM-1 ", 3), 12, "ARCADE", 3, ARC_AMBER, RGB(8, 10, 20));
         arc_center(226, "SELECT / KEYS CHOOSE  PLAY START", 1, ARC_DIM, RGB(8, 10, 20));
         for (unsigned i = 0; i < GAMES; ++i) menu_card(i);
     } else if (menu_drawn != selected) {
@@ -291,7 +293,9 @@ void groove_screen_control(void)
     int turn = c.encoders[0] + c.encoders[6];
     struct arc_pad held = {
         (c.buttons & BIT(OCT_DOWN)) || (c.keys & KEYS_LEFT), (c.buttons & BIT(OCT_UP)) || (c.keys & KEYS_RIGHT),
-        (c.keys & KEYS_UP) != 0, (c.keys & KEYS_DOWN) != 0, (c.buttons & BIT(BTN_PLAY)) != 0, 0, 0, 0, 0, 0};
+        (c.keys & KEYS_UP) != 0, (c.keys & KEYS_DOWN) != 0, (c.buttons & BIT(BTN_PLAY)) != 0, 0, 0, 0, 0, 0,
+        (c.keys & BIT(3)) || (c.buttons & BIT(OCT_DOWN)), (c.keys & BIT(2)) || (c.buttons & BIT(OCT_UP)),
+        (c.keys & BIT(22)) != 0, (c.keys & BIT(21)) != 0};
     latch.hit_left |= (pressed & BIT(OCT_DOWN)) || (down & KEYS_LEFT);
     latch.hit_right |= (pressed & BIT(OCT_UP)) || (down & KEYS_RIGHT);
     latch.hit_up |= (down & KEYS_UP) != 0 || turn < 0;

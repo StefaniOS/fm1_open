@@ -1,53 +1,49 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 /* VOLT MAZE: guide Volt the robot through a neon maze, collect every dot and
- * avoid the three sparks. An energy orb makes the sparks catchable for a few
- * seconds; a caught spark flies home and comes back. Clear the maze to reach
- * the next, faster level. Actors move pixel by pixel and only their own
- * rectangles are redrawn. */
+ * avoid the sparks. An energy orb makes the sparks catchable for a while; a
+ * caught spark flies home and comes back. Level 1 has one slow spark, a second
+ * joins at level 2 and a third at level 3; each level is a little faster.
+ * Actors move pixel by pixel and only their own squares are redrawn. */
 #include "edition.h"
 #ifdef FM1_ARCADE
 #include "arcade.h"
 #include <string.h>
 
-enum { MW = 19, MH = 17, TILE = 12, OX = 6, OY = 30, SPARKS = 3, LIVES = 3 };
+enum { MW = 15, MH = 13, TILE = 16, OX = 0, OY = 26, SPARKS = 3, LIVES = 3, HOME_X = 7, HOME_Y = 5 };
 enum { NONE, WALL, DOT, ORB };
-enum { RIGHT, DOWN, LEFT, UP, STOP };
+enum { RIGHT, DOWN, LEFT, UP };
 enum { CHASE, SCARED, HOMING };
 enum { PLAY_ON, DYING, OVER };
 enum { BACK = RGB(6, 8, 18), WALL_FILL = RGB(18, 28, 84), WALL_EDGE = RGB(70, 110, 255),
        CREAM = RGB(255, 222, 170), VOLT = RGB(64, 220, 255), VISOR = RGB(8, 28, 48) };
 static const char layout[MH][MW + 1] = {
-    "###################",
-    "#o.......#.......o#",
-    "#.##.###.#.###.##.#",
-    "#.................#",
-    "#.##.#.#####.#.##.#",
-    "#....#...#...#....#",
-    "####.###.#.###.####",
-    "####.#...G...#.####",
-    "####.#.#####.#.####",
-    "#........#........#",
-    "#.##.###.#.###.##.#",
-    "#o.#.....P.....#.o#",
-    "##.#.#.#####.#.#.##",
-    "#....#...#...#....#",
-    "#.######.#.######.#",
-    "#.................#",
-    "###################"};
-static const int8_t step_x[5] = {1, 0, -1, 0, 0}, step_y[5] = {0, 1, 0, -1, 0};
+    "###############",
+    "#o.....#.....o#",
+    "#.###.###.###.#",
+    "#.............#",
+    "#.#.##.#.##.#.#",
+    "#.#.... ....#.#",
+    "#...##...##...#",
+    "#.#.........#.#",
+    "#.#.##.#.##.#.#",
+    "#.............#",
+    "#.###.###.###.#",
+    "#o.....P.....o#",
+    "###############"};
+static const int8_t step_x[4] = {1, 0, -1, 0}, step_y[4] = {0, 1, 0, -1};
 static const uint16_t spark_color[SPARKS] = {RGB(255, 140, 40), RGB(255, 80, 180), RGB(170, 110, 255)};
 
 static uint8_t tiles[MH][MW];
 static struct arc_sprite sprites[1 + SPARKS];
 static uint8_t dir[1 + SPARKS], mode[SPARKS], want;
-static unsigned speed_acc[1 + SPARKS], release[SPARKS], scared_timer, combo;
+static unsigned speed_acc[1 + SPARKS], release[SPARKS], scared_timer, combo, sparks;
 static unsigned score, lives, level, dots, state, timer;
 
 static ARC_SMALL unsigned tile_at(int tx, int ty) { return tx < 0 || ty < 0 || tx >= MW || ty >= MH ? WALL : tiles[ty][tx]; }
 static uint16_t ground(int x, int y)
 {
+    if (x < OX || y < OY || x >= OX + MW * TILE || y >= OY + MH * TILE) return BACK;
     int tx = (x - OX) / TILE, ty = (y - OY) / TILE, lx = (x - OX) % TILE, ly = (y - OY) % TILE;
-    if (x < OX || y < OY || tx >= MW || ty >= MH) return BACK;
     unsigned t = tiles[ty][tx];
     if (t == WALL) { /* neon edge on every side that faces a corridor */
         if ((lx < 2 && tile_at(tx - 1, ty) != WALL) || (lx >= TILE - 2 && tile_at(tx + 1, ty) != WALL) ||
@@ -55,43 +51,47 @@ static uint16_t ground(int x, int y)
             return WALL_EDGE;
         return WALL_FILL;
     }
-    if (t == DOT && lx >= 5 && lx < 7 && ly >= 5 && ly < 7) return CREAM;
-    if (t == ORB) {
-        int dx = 2 * lx - 11, dy = 2 * ly - 11, d = dx * dx + dy * dy;
-        if (d <= 49) return d <= 12 ? ARC_INK : ARC_AMBER;
-    }
+    int dx = 2 * lx - 15, dy = 2 * ly - 15, d = dx * dx + dy * dy;
+    if (t == DOT && d <= 13) return CREAM;
+    if (t == ORB && d <= 64) return d <= 16 ? ARC_INK : ARC_AMBER;
     return BACK;
 }
 static uint16_t pixel(const struct arc_sprite *s, int x, int y)
 {
-    int dx = 2 * x - 11, dy = 2 * y - 11;
     unsigned i = s->kind;
     int look_x = step_x[dir[i]], look_y = step_y[dir[i]];
-    if (i == 0) { /* Volt: a round robot with a visor; it shrinks when hit */
-        int r = state == DYING ? (int)timer / 4 : 6;
+    if (i == 0) { /* Volt: a round robot with an antenna and a visor; shrinks when hit */
+        int r = state == DYING ? (int)timer / 3 : 7;
+        if (state != DYING && x >= 7 && x <= 8 && y <= 2) return y == 0 ? ARC_RED : ARC_INK; /* antenna */
+        int dx = 2 * x - 15, dy = 2 * y - 18;
         if (dx * dx + dy * dy > 4 * r * r) return ARC_CLEAR;
-        if (y >= 4 + look_y && y < 7 + look_y && x >= 2 && x < 10) {
-            if (y == 5 + look_y && (x == 4 + look_x || x == 7 + look_x)) return ARC_INK;
+        if (state != DYING && y >= 6 + look_y && y < 10 + look_y && x >= 3 && x < 13) { /* visor with eyes */
+            int ex = x - 5 - look_x, ey = y - 7 - look_y;
+            if ((ex == 0 || ex == 1 || ex == 4 || ex == 5) && (ey == 0 || ey == 1)) return ARC_INK;
             return VISOR;
         }
-        return dx + dy < -8 ? RGB(190, 245, 255) : VOLT;
+        return dx + dy < -10 ? RGB(190, 245, 255) : VOLT;
     }
     unsigned m = mode[i - 1];
-    for (int e = 0; e < 2; ++e) { /* two eyes with pupils looking ahead */
-        int ex = 3 + 4 * e + look_x, ey = 4 + look_y;
-        if (x >= ex && x < ex + 2 && y >= ey && y < ey + 2)
-            return x == ex + (look_x > 0) && y == ey + (look_y > 0) ? RGB(20, 20, 60) : ARC_INK;
+    for (int e = 0; e < 2; ++e) { /* two big eyes with pupils looking ahead */
+        int ex = 3 + 6 * e + look_x, ey = 5 + look_y;
+        if (x >= ex && x < ex + 4 && y >= ey && y < ey + 4) {
+            int px = ex + 1 + (look_x > 0) - (look_x < 0), py = ey + 1 + (look_y > 0) - (look_y < 0);
+            return (x == px || x == px + 1) && (y == py || y == py + 1) ? RGB(20, 20, 60) : ARC_INK;
+        }
     }
-    if (m == HOMING || (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) > 12) return ARC_CLEAR;
-    if (m == SCARED) return scared_timer < 60 && (scared_timer / 6) & 1 ? ARC_INK : RGB(60, 80, 255);
+    int dx = 2 * x - 15, dy = 2 * y - 15;
+    if (m == HOMING || (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) > 16) return ARC_CLEAR; /* diamond */
+    if (m == SCARED) return scared_timer < 75 && (scared_timer / 8) & 1 ? ARC_INK : RGB(60, 80, 255);
     return spark_color[i - 1];
 }
 
 static ARC_SMALL void hud(void)
 {
-    char left[16] = "SCORE ", right[16] = "LIFE ";
+    char left[16] = "SCORE ", right[16] = "LV  LIFE ";
     arc_number(left + 6, score);
-    arc_number(right + 5, lives);
+    right[2] = (char)('0' + (level > 9 ? 9 : level));
+    arc_number(right + 9, lives);
     arc_hud(left, right);
 }
 static ARC_SMALL void place(unsigned i, int tx, int ty)
@@ -100,18 +100,19 @@ static ARC_SMALL void place(unsigned i, int tx, int ty)
     s->w = s->h = TILE;
     s->kind = (uint8_t)i;
     arc_move(s, OX + tx * TILE, OY + ty * TILE);
-    arc_show(s, 1);
+    arc_show(s, i == 0 || i <= sparks);
     dir[i] = i ? UP : LEFT;
     speed_acc[i] = 0;
 }
 static ARC_SMALL void reset_actors(void)
 {
-    place(0, 9, 11);
+    sparks = level < SPARKS ? level : SPARKS;
+    place(0, 7, 11);
     want = LEFT;
     for (unsigned i = 0; i < SPARKS; ++i) {
-        place(1 + i, 8 + (int)i, 7);
+        place(1 + i, HOME_X - 1 + (int)i, HOME_Y);
         mode[i] = CHASE;
-        release[i] = 30 + i * 70;
+        release[i] = 60 + i * 90;
     }
     scared_timer = 0;
 }
@@ -138,7 +139,6 @@ static ARC_SMALL void start(void)
 }
 static ARC_SMALL unsigned open_dir(const struct arc_sprite *s, unsigned d)
 {
-    if (d == STOP) return 0;
     return tile_at((s->x - OX) / TILE + step_x[d], (s->y - OY) / TILE + step_y[d]) != WALL;
 }
 /* At a junction a spark picks the open way (not back, if it can help it)
@@ -147,9 +147,9 @@ static ARC_SMALL unsigned spark_choice(unsigned i)
 {
     const struct arc_sprite *s = &sprites[1 + i], *v = &sprites[0];
     int tx = (v->x - OX) / TILE, ty = (v->y - OY) / TILE;
-    if (mode[i] == HOMING) { tx = 9; ty = 7; }
-    else if (i == 1) { tx += 4 * step_x[dir[0]]; ty += 4 * step_y[dir[0]]; } /* cuts Volt off */
-    else if (i == 2 && (s->x - v->x) * (s->x - v->x) + (s->y - v->y) * (s->y - v->y) < 64 * TILE * TILE / 4) {
+    if (mode[i] == HOMING) { tx = HOME_X; ty = HOME_Y; }
+    else if (i == 1) { tx += 3 * step_x[dir[0]]; ty += 3 * step_y[dir[0]]; } /* cuts Volt off */
+    else if (i == 2 && (s->x - v->x) * (s->x - v->x) + (s->y - v->y) * (s->y - v->y) < 16 * TILE * TILE) {
         tx = 1; ty = MH - 2; /* shy: retreats to its corner when close */
     }
     unsigned back = (dir[1 + i] + 2) % 4, best = back, best_d = ~0U, options = 0;
@@ -157,7 +157,8 @@ static ARC_SMALL unsigned spark_choice(unsigned i)
         if (d == back || !open_dir(s, d)) continue;
         ++options;
         int nx = (s->x - OX) / TILE + step_x[d] - tx, ny = (s->y - OY) / TILE + step_y[d] - ty;
-        unsigned dist = mode[i] == SCARED ? arc_random(100) : (unsigned)(nx * nx + ny * ny);
+        /* Early levels: a third of the choices are random, so sparks are easier to dodge. */
+        unsigned dist = mode[i] == SCARED || (level < 3 && arc_random(3) == 0) ? arc_random(100) : (unsigned)(nx * nx + ny * ny);
         if (dist < best_d) { best_d = dist; best = d; }
     }
     return options ? best : back;
@@ -171,8 +172,8 @@ static ARC_SMALL void step_actor(unsigned i)
             if (open_dir(s, want)) dir[0] = want;
             else if (!open_dir(s, dir[0])) return;
         } else {
+            if (mode[i - 1] == HOMING && s->x == OX + HOME_X * TILE && s->y == OY + HOME_Y * TILE) mode[i - 1] = CHASE;
             dir[i] = (uint8_t)spark_choice(i - 1);
-            if (mode[i - 1] == HOMING && s->x == OX + 9 * TILE && s->y == OY + 7 * TILE) mode[i - 1] = CHASE;
         }
     } else if (i == 0 && want == (dir[0] + 2) % 4) {
         dir[0] = want; /* reversing is allowed anywhere */
@@ -192,8 +193,8 @@ static ARC_SMALL void eat(void)
     else {
         score += 50;
         combo = 0;
-        scared_timer = level < 5 ? 210 - level * 30 : 75;
-        for (unsigned i = 0; i < SPARKS; ++i)
+        scared_timer = level < 6 ? 330 - level * 40 : 90;
+        for (unsigned i = 0; i < sparks; ++i)
             if (mode[i] == CHASE) { mode[i] = SCARED; dir[1 + i] = (uint8_t)((dir[1 + i] + 2) % 4); }
         arc_beep(0, 60, 60); arc_beep(70, 67, 60); arc_beep(140, 72, 60);
     }
@@ -223,24 +224,24 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
     if (pad->hit_right || pad->right) want = RIGHT;
     if (pad->hit_up || pad->up) want = UP;
     if (pad->hit_down || pad->down) want = DOWN;
-    /* Speeds in quarter pixels per frame. */
-    unsigned volt_speed = 7 + (level > 4 ? 4 : level);
-    for (unsigned i = 0; i <= SPARKS; ++i) {
-        unsigned speed = i == 0 ? volt_speed : mode[i - 1] == HOMING ? 16 : mode[i - 1] == SCARED ? 4 : 5 + (level > 5 ? 5 : level);
+    /* Speeds in quarter pixels per frame: Volt 2 px, sparks 1 px at level 1. */
+    for (unsigned i = 0; i <= sparks; ++i) {
+        unsigned speed = i == 0 ? 8 + (level > 4 ? 2 : level / 2) :
+                         mode[i - 1] == HOMING ? 16 : mode[i - 1] == SCARED ? 3 : 3 + (level > 5 ? 5 : level);
         if (i && release[i - 1]) { --release[i - 1]; continue; }
         speed_acc[i] += speed;
         while (speed_acc[i] >= 4) { speed_acc[i] -= 4; step_actor(i); if (i == 0) eat(); }
     }
     if (scared_timer && !--scared_timer)
-        for (unsigned i = 0; i < SPARKS; ++i)
+        for (unsigned i = 0; i < sparks; ++i)
             if (mode[i] == SCARED) mode[i] = CHASE;
     if (scared_timer) /* the blue sparks flash white as the orb wears off */
-        for (unsigned i = 0; i < SPARKS; ++i)
-            if (mode[i] == SCARED && scared_timer < 60) arc_dirty(sprites[1 + i].x, sprites[1 + i].y, TILE, TILE);
-    for (unsigned i = 0; i < SPARKS; ++i) {
+        for (unsigned i = 0; i < sparks; ++i)
+            if (mode[i] == SCARED && scared_timer < 75) arc_dirty(sprites[1 + i].x, sprites[1 + i].y, TILE, TILE);
+    for (unsigned i = 0; i < sparks; ++i) {
         const struct arc_sprite *s = &sprites[1 + i], *v = &sprites[0];
         int dx = s->x - v->x, dy = s->y - v->y;
-        if (dx > -8 && dx < 8 && dy > -8 && dy < 8 && mode[i] != HOMING) {
+        if (dx > -10 && dx < 10 && dy > -10 && dy < 10 && mode[i] != HOMING) {
             if (mode[i] == SCARED) {
                 mode[i] = HOMING;
                 score += 100U << (combo < 3 ? combo++ : 3);
@@ -249,7 +250,7 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
             } else {
                 --lives;
                 state = DYING;
-                timer = 24;
+                timer = 21;
                 arc_beep(0, 55, 100); arc_beep(110, 50, 100); arc_beep(220, 43, 250);
                 hud();
                 return;

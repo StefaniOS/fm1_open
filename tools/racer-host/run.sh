@@ -4,7 +4,7 @@ set -e
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/build/racer-host"
 mkdir -p "$out"
-for game in 1 2 3 4; do
+for game in 1 2 3 4 5 6; do
   cc -std=c11 -O2 -fwrapv -Wall -Wextra -Werror -Wno-unused-function -DFM1_HOST_TEST -DGAME=$game \
     -I"$root/sdk/include" -I"$root/app" -I"$root/app/synth" -I"$root/web/engine" \
     "$root/tools/racer-host/racer_host.c" -o "$out/arcade_host_$game"
