@@ -16,13 +16,16 @@ static uint16_t none_pixel(const struct arc_sprite *s, int x, int y) { (void)s; 
 #define STAND_IN(name) const struct arc_game name = {"X", 0, none_start, none_frame, none_ground, none_pixel, NULL, 0}
 #if GAME == 1
 #include "../../app/game_race.c"
-STAND_IN(snake_game); STAND_IN(maze_game);
+STAND_IN(snake_game); STAND_IN(maze_game); STAND_IN(pong_game);
 #elif GAME == 2
 #include "../../app/game_snake.c"
-STAND_IN(race_game); STAND_IN(maze_game);
-#else
+STAND_IN(race_game); STAND_IN(maze_game); STAND_IN(pong_game);
+#elif GAME == 3
 #include "../../app/game_maze.c"
-STAND_IN(race_game); STAND_IN(snake_game);
+STAND_IN(race_game); STAND_IN(snake_game); STAND_IN(pong_game);
+#else
+#include "../../app/game_pong.c"
+STAND_IN(race_game); STAND_IN(snake_game); STAND_IN(maze_game);
 #endif
 
 static uint32_t clock_ms;
@@ -120,7 +123,7 @@ static void snake_bot(void)
     static const uint32_t key[4] = {K_RIGHT, K_DOWN, K_LEFT, K_UP};
     if (best >= 0 && (unsigned)best != dir) { panel.keys = key[best]; run(10); panel.keys = 0; }
 }
-#else
+#elif GAME == 3
 static int maze_path_dir(void)
 {
     /* Breadth-first search from Volt's tile to the nearest dot or orb. */
@@ -163,6 +166,14 @@ static unsigned maze_reachable(void)
             if (layout[y][x] == '.' || layout[y][x] == 'o') { ++total; reached += seen[y][x]; }
     return total == reached;
 }
+#else
+/* Pong bot: keep the paddle centre on the ball, a little slow to react. */
+static void pong_bot(void)
+{
+    const struct arc_sprite *p = &sprites[YOU];
+    int diff = (by >> 8) + BALL / 2 - (p->y + PADDLE_H / 2);
+    panel.keys = vx < 0 && (diff > 6 || diff < -6) ? (diff > 0 ? K_DOWN : K_UP) : 0;
+}
 #endif
 
 int main(int argc, char **argv)
@@ -199,7 +210,7 @@ int main(int argc, char **argv)
     printf("snake: apples %u length %u over %u\n", apples, length, over);
     if (apples < 15) { printf("FAIL: snake bot ate too little\n"); ++failures; }
     press(1U << BTN_HOME, 0);
-#else
+#elif GAME == 3
     if (!maze_reachable()) { printf("FAIL: some maze dots cannot be reached\n"); ++failures; }
     press(0, K_DOWN);
     press(0, K_DOWN);
@@ -220,6 +231,23 @@ int main(int argc, char **argv)
     if (score < 800) { printf("FAIL: maze bot scored too little\n"); ++failures; }
     press(1U << BTN_HOME, 0);
     save(out, "menu_scores");
+#else
+    press(0, K_UP); /* menu wraps: up from RACER lands on PING PONG */
+    press(1U << BTN_PLAY, 0);
+    if (game != &pong_game) { printf("FAIL: menu did not start PING PONG\n"); ++failures; }
+    unsigned matches = 0, total_you = 0, total_cpu = 0;
+    for (unsigned t = 0; t < 600000 && matches < 3; t += 10) {
+        pong_bot();
+        run(10);
+        if (t == 5000) save(out, "pong");
+        if (state == DONE) { ++matches; total_you += you; total_cpu += cpu; save(out, "pong_done"); panel.keys = 0; press(1U << BTN_PLAY, 0); }
+    }
+    panel.keys = 0;
+    printf("pong: %u matches, points you %u / fm1 %u\n", matches, total_you, total_cpu);
+    if (matches < 3) { printf("FAIL: matches did not finish\n"); ++failures; }
+    if (total_you < 3) { printf("FAIL: the bot could not score\n"); ++failures; }
+    press(1U << BTN_HOME, 0);
+    save(out, "menu_all");
 #endif
 
     printf("notes on %u / off %u\n", notes_on, notes_off);

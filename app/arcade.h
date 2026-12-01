@@ -36,7 +36,7 @@ struct arc_game {
     struct arc_sprite *sprites;                      /* drawn in order, last on top */
     unsigned sprite_count;
 };
-extern const struct arc_game race_game, snake_game, maze_game;
+extern const struct arc_game race_game, snake_game, maze_game, pong_game;
 
 /* Kit, for games running on the control task. */
 void arc_dirty(int x, int y, int w, int h);          /* recompose this area */

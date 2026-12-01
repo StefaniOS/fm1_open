@@ -19,8 +19,8 @@ enum { OCT_DOWN, OCT_UP, BTN_HOME = 8, BTN_PLAY = 12 };
 #define KEYS_RIGHT (BIT(4) | BIT(23))
 #define KEYS_ALL   (KEYS_LEFT | KEYS_DOWN | KEYS_UP | KEYS_RIGHT)
 
-static const struct arc_game *const games[] = {&race_game, &snake_game, &maze_game};
-enum { GAMES = sizeof games / sizeof games[0], MENU_Y = 92, CARD_H = 40 };
+static const struct arc_game *const games[] = {&race_game, &snake_game, &maze_game, &pong_game};
+enum { GAMES = sizeof games / sizeof games[0], MENU_Y = 84, CARD_H = 31 };
 static const struct arc_game *game;
 static unsigned selected, menu_drawn = ~0U, best[GAMES];
 static uint32_t prev_buttons, prev_keys, last_frame, seed = 0x5eed;
@@ -226,15 +226,15 @@ static ARC_SMALL void lights(void)
 }
 static ARC_SMALL void menu_card(unsigned i)
 {
-    int y = MENU_Y + (int)i * (CARD_H + 6);
+    int y = MENU_Y + (int)i * (CARD_H + 4);
     unsigned on = i == selected;
     uint16_t bg = on ? RGB(34, 42, 66) : ARC_PANEL, accent = games[i]->accent;
     arc_fill(16, y, 208, CARD_H, bg);
     arc_fill(16, y, on ? 6 : 3, CARD_H, on ? accent : RGB(60, 70, 96));
-    arc_text(32, y + 13, games[i]->name, 2, on ? ARC_INK : ARC_DIM, bg);
+    arc_text(32, y + 9, games[i]->name, 2, on ? ARC_INK : ARC_DIM, bg);
     char score[12];
     arc_number(score, best[i]);
-    arc_text(216 - arc_text_width(score, 1), y + 17, score, 1, on ? accent : ARC_DIM, bg);
+    arc_text(216 - arc_text_width(score, 1), y + 13, score, 1, on ? accent : ARC_DIM, bg);
 }
 static ARC_SMALL void menu_draw(void)
 {
@@ -316,6 +316,16 @@ void groove_screen_control(void)
     }
     sfx_run(0);
 }
+
+/* The firmware packager requires these runtime entry points to be linked.
+ * The synth UI used to reach them from its Bluetooth page; keep them here. */
+#ifndef FM1_HOST_TEST
+__attribute__((used)) static const void *const runtime_keep[] = {
+    (const void *)fm1_ble_set_role, (const void *)fm1_ble_scan, (const void *)fm1_ble_connect,
+    (const void *)fm1_ble_disconnect, (const void *)fm1_ble_get_status, (const void *)fm1_ble_get_device,
+    (const void *)fm1_bluetooth_configure, (const void *)fm1_bluetooth_get_status,
+    (const void *)groove_tuning_capture, (const void *)groove_tuning_apply, (const void *)groove_project_apply_edit};
+#endif
 
 /* The synth UI's tap-tempo and MIDI Machine Control hooks have no page here. */
 void groove_screen_tap(uint32_t now) { (void)now; }
