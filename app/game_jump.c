@@ -1,15 +1,21 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
-/* PIP JUMP: an original flip-screen platformer. Run with left/right, jump
+/* PIP JUMP: an original side-scrolling platformer. Run with left/right, jump
  * with up or PLAY (hold for a higher jump). Land on slugs to stomp them, bump
  * crates from below, collect gems, avoid spikes and pits, and reach the flag.
- * Each level is four screens wide; walking off an edge shows the next screen,
- * so the display never has to scroll. */
+ * Each level is four screens wide. The camera follows Pip and looks ahead in
+ * the running direction, so what comes next is on screen before Pip gets
+ * there. The sky only changes from top to bottom, so a scroll redraws just
+ * the tiles that have something in them (ground, platforms, clouds, ...). */
 #include "edition.h"
 #ifdef FM1_ARCADE
 #include "arcade.h"
 #include <string.h>
 
 enum { TILE = 16, SW = 15, SH = 13, SCREENS = 4, MAPW = SW * SCREENS, OY = 26, LEVELS = 2, ENEMIES = 6, LIVES = 3 };
+/* Camera: it looks CAM_LEAD px ahead of Pip in the running direction, moves
+ * at most CAM_SPEED px per frame, and Pip never gets closer than
+ * CAM_EDGE px to the left or right edge of the screen. */
+enum { CAM_LEAD = 40, CAM_SPEED = 4, CAM_EDGE = 48, CAM_MAX = MAPW * TILE - ARC_W };
 enum { PIP, SPRITES = 1 + ENEMIES };
 enum { PLAY_ON, DYING, CLEAR, OVER };
 /* Motion in 1/16 pixel. */
@@ -26,7 +32,7 @@ static char map[SH][MAPW];
 static struct arc_sprite sprites[SPRITES];
 static struct { int16_t x, y; int8_t dir; uint8_t state, timer; } slug[ENEMIES]; /* state: 0 none, 1 walking, 2 squashed */
 static int px, py, vx, vy, start_x, start_y; /* Pip: world position and speed, 1/16 px */
-static int screen, facing, on_ground, jump_held, anim;
+static int cam, facing, on_ground, jump_held, anim; /* cam: world x of the screen's left edge */
 static unsigned score, lives, level, state, timer, slugs;
 
 static ARC_SMALL char tile(int tx, int ty)
@@ -42,13 +48,14 @@ static ARC_SMALL int solid(int tx, int ty)
 }
 static uint16_t ground(int x, int y)
 {
-    int wy = y - OY, wx = x + screen * SW * TILE;
+    int wy = y - OY, wx = x + cam;
     uint16_t sky = wy < 70 ? SKY_A : wy < 140 ? SKY_B : SKY_C;
     if (wy < 0 || wy >= SH * TILE) return sky;
     int tx = wx / TILE, ty = wy / TILE, lx = wx % TILE, ly = wy % TILE;
     switch (map[ty][tx]) {
     case '#':
-        if (ly < 4 && tile(tx, ty - 1) != '#') return ly == 0 ? GRASS_LIGHT : GRASS;
+        if (tile(tx, ty - 1) == '#') return DIRT; /* deep dirt is flat, so scrolling it costs nothing */
+        if (ly < 4) return ly == 0 ? GRASS_LIGHT : GRASS;
         return (lx * 7 + ly * 5 + tx * 3) % 11 == 0 ? DIRT_DARK : DIRT;
     case '=':
         if (ly == 0 || lx == 0) return STONE_LIGHT;
@@ -71,6 +78,13 @@ static uint16_t ground(int x, int y)
         return sky;
     case '|':
         return lx == 7 || lx == 8 ? STONE : sky;
+    case 'c': case 'd': { /* a two-tile cloud */
+        int cx = (map[ty][tx] == 'c' ? lx : lx + TILE) - 16, cy = ly - 9;
+        int puff = cx * cx + cy * cy * 4 <= 15 * 15 || (cx + 5) * (cx + 5) + (cy + 5) * (cy + 5) <= 36 ||
+                   (cx - 4) * (cx - 4) + (cy + 6) * (cy + 6) <= 42;
+        if (!puff) return sky;
+        return cy >= 4 ? RGB(214, 230, 248) : ARC_INK;
+    }
     case 'F':
         if (ly < 2 && lx >= 6 && lx <= 9) return ARC_AMBER;
         if (lx == 7 || lx == 8) return STONE;
@@ -118,19 +132,65 @@ static ARC_SMALL void hud(void)
     arc_number(right + 9, lives);
     arc_hud(left, right);
 }
-/* Places every sprite for the current screen. */
-static ARC_SMALL void show_screen(void)
+/* Where the camera wants to be: Pip a little behind the centre, so more of
+ * the way ahead shows. */
+static ARC_SMALL int cam_goal(void)
 {
-    int left = screen * SW * TILE;
-    sprites[PIP].x = (int16_t)((px >> 4) - left);
+    int goal = (px >> 4) + TILE / 2 - ARC_W / 2 + facing * CAM_LEAD;
+    return goal < 0 ? 0 : goal > CAM_MAX ? CAM_MAX : goal;
+}
+/* Places every sprite for the camera and redraws the whole playfield. */
+static ARC_SMALL void show_all(void)
+{
+    cam = cam_goal();
+    sprites[PIP].x = (int16_t)((px >> 4) - cam);
     sprites[PIP].y = (int16_t)((py >> 4) + OY);
     for (unsigned i = 0; i < ENEMIES; ++i) {
         struct arc_sprite *s = &sprites[1 + i];
-        s->x = (int16_t)(slug[i].x - left);
+        s->x = (int16_t)(slug[i].x - cam);
         s->y = (int16_t)(slug[i].y + OY);
         s->on = slug[i].state && s->x > -TILE && s->x < ARC_W;
     }
     arc_dirty(0, ARC_HUD, ARC_W, ARC_H - ARC_HUD);
+}
+/* How a tile looks when it slides sideways: 0 sky and 1 deep dirt are the
+ * same all the way across, -1 has detail. */
+static ARC_SMALL int plain(int tx, int ty)
+{
+    char t = map[ty][tx];
+    return t == ' ' ? 0 : t == '#' && tile(tx, ty - 1) == '#' ? 1 : -1;
+}
+/* Moves the camera toward its goal. Only the parts of the picture that
+ * change are redrawn: sky and deep dirt look the same wherever they are, so
+ * each tile row is marked in runs of detailed tiles, each run covering its
+ * old and new place on the screen, plus a thin strip where sky meets dirt. */
+static ARC_SMALL void follow(void)
+{
+    int goal = cam_goal(), x = px >> 4;
+    int step = goal - cam;
+    if (step > CAM_SPEED) step = CAM_SPEED;
+    if (step < -CAM_SPEED) step = -CAM_SPEED;
+    int to = cam + step;
+    if (x - to > ARC_W - CAM_EDGE - TILE) to = x - (ARC_W - CAM_EDGE - TILE); /* never let Pip outrun it */
+    if (x - to < CAM_EDGE) to = x - CAM_EDGE;
+    if (to < 0) to = 0;
+    if (to > CAM_MAX) to = CAM_MAX;
+    if (to == cam) return;
+    int low = to < cam ? to : cam, high = to < cam ? cam : to;
+    for (int ty = 0; ty < SH; ++ty)
+        for (int tx = low / TILE; tx <= (high + ARC_W - 1) / TILE && tx < MAPW;) {
+            int kind = plain(tx, ty);
+            if (kind >= 0) {
+                if (tx > low / TILE && plain(tx - 1, ty) >= 0 && plain(tx - 1, ty) != kind)
+                    arc_dirty(tx * TILE - high, OY + ty * TILE, high - low, TILE);
+                ++tx;
+                continue;
+            }
+            int first = tx;
+            while (tx < MAPW && plain(tx, ty) < 0) ++tx;
+            arc_dirty(first * TILE - high, OY + ty * TILE, (tx - first) * TILE + high - low, TILE);
+        }
+    cam = to;
 }
 static ARC_SMALL void load_level(void)
 {
@@ -149,12 +209,20 @@ static ARC_SMALL void load_level(void)
             }
             map[y][x] = c;
         }
+    /* Clouds drift across the top rows wherever the sky is empty. */
+    for (int x = 2; x + 1 < MAPW; x += 7) {
+        int y = 1 + (x / 7) % 2;
+        if (map[y][x] == ' ' && map[y][x + 1] == ' ' && map[y + 1][x] == ' ' && map[y + 1][x + 1] == ' ') {
+            map[y][x] = 'c';
+            map[y][x + 1] = 'd';
+        }
+    }
 }
 static ARC_SMALL void respawn(void)
 {
-    px = start_x; py = start_y; vx = vy = 0; facing = 1; on_ground = 0; screen = 0;
+    px = start_x; py = start_y; vx = vy = 0; facing = 1; on_ground = 0;
     state = PLAY_ON;
-    show_screen();
+    show_all();
 }
 static ARC_SMALL void start(void)
 {
@@ -194,7 +262,7 @@ static ARC_SMALL void touch(void)
                 map[ty][tx] = ' ';
                 score += 10;
                 arc_beep(0, 88, 40); arc_beep(45, 93, 50);
-                arc_dirty(tx * TILE - screen * SW * TILE, OY + ty * TILE, TILE, TILE);
+                arc_dirty(tx * TILE - cam, OY + ty * TILE, TILE, TILE);
                 hud();
             } else if (t == '^' && (y + 15) % TILE >= 8) {
                 lose_life();
@@ -243,7 +311,7 @@ static ARC_SMALL void move_pip(const struct arc_pad *pad)
                     map[ty][tx] = 'u';
                     score += 20;
                     arc_beep(0, 79, 40); arc_beep(50, 86, 60);
-                    arc_dirty(tx * TILE - screen * SW * TILE, OY + ty * TILE, TILE, TILE);
+                    arc_dirty(tx * TILE - cam, OY + ty * TILE, TILE, TILE);
                     hud();
                 }
             }
@@ -255,21 +323,24 @@ static ARC_SMALL void move_pip(const struct arc_pad *pad)
     py = y == target ? py + vy : y << 4;
     if (!on_ground && blocked(px >> 4, (py >> 4) + 1) && vy >= 0) on_ground = 1;
     if ((py >> 4) > SH * TILE) { lose_life(); return; } /* fell into a pit */
-    /* Flip to the next or previous screen when Pip's centre crosses an edge. */
-    int centre = (px >> 4) + 8, flip = centre >= (screen + 1) * SW * TILE ? 1 : centre < screen * SW * TILE ? -1 : 0;
-    if (flip) { screen += flip; show_screen(); }
-    else arc_move(&sprites[PIP], (px >> 4) - screen * SW * TILE, (py >> 4) + OY);
+    follow();
+    arc_move(&sprites[PIP], (px >> 4) - cam, (py >> 4) + OY);
+    arc_dirty(sprites[PIP].x, sprites[PIP].y, TILE, TILE); /* feet and eyes animate even when Pip keeps its place on screen */
     touch();
 }
 static ARC_SMALL void move_slugs(unsigned tick)
 {
-    int left = screen * SW * TILE, x = px >> 4, y = py >> 4;
+    int x = px >> 4, y = py >> 4;
     for (unsigned i = 0; i < ENEMIES; ++i) {
         struct arc_sprite *s = &sprites[1 + i];
         if (!slug[i].state) continue;
-        if (slug[i].x + TILE <= left || slug[i].x >= left + SW * TILE) continue; /* only this screen moves */
+        if (slug[i].x + TILE <= cam - TILE || slug[i].x >= cam + ARC_W + TILE) { /* off screen: wait */
+            if (s->on) { s->on = 0; s->x = (int16_t)(slug[i].x - cam); }
+            continue;
+        }
         if (slug[i].state == 2) {
             if (!--slug[i].timer) { slug[i].state = 0; arc_show(s, 0); }
+            else arc_move(s, slug[i].x - cam, slug[i].y + OY); /* stays put while the camera moves */
             continue;
         }
         if (level > 1 || tick & 1) { /* slower on level 1 */
@@ -278,8 +349,8 @@ static ARC_SMALL void move_slugs(unsigned tick)
                 slug[i].dir = (int8_t)-slug[i].dir;
             slug[i].x = (int16_t)(slug[i].x + slug[i].dir);
         }
-        s->on = 1;
-        arc_move(s, slug[i].x - left, slug[i].y + OY);
+        if (!s->on) { s->x = (int16_t)(slug[i].x - cam); s->y = (int16_t)(slug[i].y + OY); arc_show(s, 1); }
+        arc_move(s, slug[i].x - cam, slug[i].y + OY);
         arc_dirty(s->x, s->y, TILE, TILE); /* eyes follow the walking direction */
         /* Touching Pip: a stomp from above, otherwise Pip is hurt. */
         if (x + 12 > slug[i].x + 2 && x + 3 < slug[i].x + 14 && y + 15 > slug[i].y + 6 && y + 2 < slug[i].y + 16) {

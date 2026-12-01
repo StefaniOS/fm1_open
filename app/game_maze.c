@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
-/* VOLT MAZE: guide Volt the robot through a neon maze, collect every dot and
+/* VOLT MAZE: guide Volt the chomping robot through a neon maze, collect every dot and
  * avoid the sparks. An energy orb makes the sparks catchable for a while; a
  * caught spark flies home and comes back. Level 1 has one slow spark, a second
  * joins at level 2 and a third at level 3; each level is a little faster.
@@ -60,17 +60,20 @@ static uint16_t pixel(const struct arc_sprite *s, int x, int y)
 {
     unsigned i = s->kind;
     int look_x = step_x[dir[i]], look_y = step_y[dir[i]];
-    if (i == 0) { /* Volt: a round robot with an antenna and a visor; shrinks when hit */
+    if (i == 0) { /* Volt: a round robot with an antenna, one eye and a big mouth that chomps as it moves */
         int r = state == DYING ? (int)timer / 3 : 7;
-        if (state != DYING && x >= 7 && x <= 8 && y <= 2) return y == 0 ? ARC_RED : ARC_INK; /* antenna */
-        int dx = 2 * x - 15, dy = 2 * y - 18;
-        if (dx * dx + dy * dy > 4 * r * r) return ARC_CLEAR;
-        if (state != DYING && y >= 6 + look_y && y < 10 + look_y && x >= 3 && x < 13) { /* visor with eyes */
-            int ex = x - 5 - look_x, ey = y - 7 - look_y;
-            if ((ex == 0 || ex == 1 || ex == 4 || ex == 5) && (ey == 0 || ey == 1)) return ARC_INK;
-            return VISOR;
-        }
-        return dx + dy < -10 ? RGB(190, 245, 255) : VOLT;
+        int dx = 2 * x - 15, dy = 2 * y - 17;
+        if (state != DYING && dir[0] != UP && x >= 7 && x <= 8 && y <= 1) return y == 0 ? ARC_RED : ARC_INK; /* antenna */
+        if (dx * dx + dy * dy > 4 * r * r + 4 * r) return ARC_CLEAR;
+        /* Mouth: a wedge toward the way Volt faces, opening wide and shutting
+         * every 16 pixels of travel (shut at 0, about 95 degrees wide at 8). */
+        int phase = (s->x + s->y) & 15, tri = phase < 8 ? phase : 16 - phase, open = state == DYING ? 12 : tri + tri / 8;
+        int ahead = dx * look_x + dy * look_y, side = dx * look_y - dy * look_x;
+        if (ahead > 0 && (side < 0 ? -side : side) * 8 <= ahead * open) return ARC_CLEAR;
+        int ex = look_x * 3 + (look_x ? 0 : -7) - dx, ey = -look_y * 4 + (look_x ? -8 : 0) - dy; /* eye above or beside the mouth */
+        if (state != DYING && ex * ex + ey * ey <= 10) return ex * ex + ey * ey <= 3 ? VISOR : ARC_INK;
+        int shine_x = dx + 7, shine_y = dy + 7; /* a small highlight up and to the left */
+        return shine_x * shine_x + shine_y * shine_y <= 8 && dir[0] != LEFT && dir[0] != UP ? RGB(190, 245, 255) : VOLT;
     }
     unsigned m = mode[i - 1];
     for (int e = 0; e < 2; ++e) { /* two big eyes with pupils looking ahead */

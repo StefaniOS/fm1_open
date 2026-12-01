@@ -244,7 +244,18 @@ int main(int argc, char **argv)
     press(1U << BTN_PLAY, 0);
     if (game != &snake_game) { printf("FAIL: menu did not start SNAKE\n"); ++failures; }
     for (unsigned t = 0; t < 90000 && !over; t += 10) { snake_bot(); run(10); if (t == 30000) save(out, "snake"); }
-    printf("snake: apples %u length %u over %u\n", apples, length, over);
+    printf("snake: apples %u length %u level %u lives %u over %u\n", apples, length, level, lives, over);
+    if (over && lives) { printf("FAIL: game over with lives left\n"); ++failures; }
+    /* Steer into the top wall: one life goes, the snake comes back short. */
+    unsigned had = lives, kept = apples;
+    if (!over) {
+        press(0, K_UP);
+        for (unsigned t = 0; t < 10000 && lives == had; t += 10) run(10);
+        save(out, "snake_crash");
+        run(3000);
+        printf("snake crash: lives %u -> %u, length %u, apples %u, over %u\n", had, lives, length, apples, over);
+        if (lives != had - 1 || length != 3 || apples != kept || over) { printf("FAIL: a crash should cost one life only\n"); ++failures; }
+    }
     if (apples < 15) { printf("FAIL: snake bot ate too little\n"); ++failures; }
     press(1U << BTN_HOME, 0);
 #elif GAME == 3
@@ -322,16 +333,43 @@ int main(int argc, char **argv)
     press(1U << BTN_PLAY, 0);
     if (game != &jump_game) { printf("FAIL: menu did not start PIP JUMP\n"); ++failures; }
     run(1500);
-    if (!on_ground || screen != 0) { printf("FAIL: Pip does not stand on the start floor\n"); ++failures; }
+    if (!on_ground || cam != 0) { printf("FAIL: Pip does not stand on the start floor\n"); ++failures; }
     save(out, "jump");
     int furthest = 0;
+    unsigned mismatches = 0, scroll_frames = 0, scroll_pixels = 0, worst = 0;
+    static uint16_t copy[240 * 240];
     for (unsigned t = 0; t < 120000 && state != OVER && level == 1; t += 10) {
         jump_bot();
+        int before = cam;
+        unsigned sent = pixels_sent;
         run(10);
-        if (screen > furthest) { furthest = screen; char name[16]; snprintf(name, sizeof name, "jump_s%d", screen); save(out, name); }
+        if (cam != before && state == PLAY_ON) {
+            ++scroll_frames; scroll_pixels += pixels_sent - sent;
+            if (pixels_sent - sent > worst) worst = pixels_sent - sent;
+        }
+        if (t % 250 == 0 && state == PLAY_ON) { /* the scrolled picture must equal a full redraw */
+            memcpy(copy, lcd, sizeof lcd);
+            arc_dirty(0, ARC_HUD, ARC_W, ARC_H - ARC_HUD);
+            flush();
+            if (memcmp(copy, lcd, sizeof lcd)) {
+                int x0 = 240, y0 = 240, x1 = -1, y1 = -1;
+                for (int i = 0; i < 240 * 240; ++i)
+                    if (copy[i] != lcd[i]) {
+                        int x = i % 240, y = i / 240;
+                        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+                    }
+                if (mismatches++ < 4) printf("  mismatch at t %u: x %d..%d y %d..%d cam %d pip %d,%d\n", t, x0, x1, y0, y1, cam, px >> 4, py >> 4);
+            }
+        }
+        int seen = (cam + ARC_W / 2) / ARC_W;
+        if (seen > furthest) { furthest = seen; char name[16]; snprintf(name, sizeof name, "jump_s%d", seen); save(out, name); }
     }
     panel.keys = 0;
     printf("jump: level %u, furthest screen %d, score %u, lives %u, state %u\n", level, furthest, score, lives, state);
+    printf("jump scroll: %u frames, %u px per frame on average, %u at most (full playfield %u)\n", scroll_frames,
+           scroll_frames ? scroll_pixels / scroll_frames : 0, worst, ARC_W * (ARC_H - ARC_HUD));
+    if (mismatches) { printf("FAIL: %u scrolled frames differ from a full redraw\n", mismatches); ++failures; }
+    if (!scroll_frames) { printf("FAIL: the camera never moved\n"); ++failures; }
     if (furthest < 3 && level == 1) { printf("FAIL: Pip bot could not get through level 1\n"); ++failures; }
     press(1U << BTN_HOME, 0);
     save(out, "menu_all");

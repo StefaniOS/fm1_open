@@ -1,22 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 /* SNAKE: steer with the key crosses (or OCT-/OCT+ for left/right), eat apples
- * to grow, avoid the walls and yourself. The board is drawn from a cell grid;
- * each step redraws only the new head, the old head and the old tail. */
+ * to grow, avoid the walls and yourself. It starts slow and speeds up a level
+ * at a time as the apples add up; hold PLAY to dash. Three lives: a crash
+ * costs one and the snake starts again short, keeping the score and level.
+ * The board is drawn from a cell grid; each step redraws only the new head,
+ * the old head and the old tail. */
 #include "edition.h"
 #ifdef FM1_ARCADE
 #include "arcade.h"
 #include <string.h>
 
-enum { COLS = 20, ROWS = 18, CELL = 12, MAX_LEN = COLS * ROWS };
+enum { COLS = 20, ROWS = 18, CELL = 12, MAX_LEN = COLS * ROWS, LIVES = 3, CRASH_FRAMES = 40 };
 enum { EMPTY, BODY, HEAD, FOOD };
 enum { RIGHT, DOWN, LEFT, UP };
 enum { BOARD_A = RGB(18, 24, 38), BOARD_B = RGB(22, 30, 46), GREEN = RGB(70, 210, 110),
        GREEN_DARK = RGB(40, 150, 80), GREEN_HEAD = RGB(130, 240, 150), APPLE = RGB(240, 60, 70) };
 static const int8_t step_x[4] = {1, 0, -1, 0}, step_y[4] = {0, 1, 0, -1};
+/* Apples needed for each level; frames per step are 9 - level, never under 3. */
+static const uint8_t level_apples[] = {0, 5, 12, 20, 30, 42, 56, 72};
+enum { LEVELS = sizeof level_apples };
 
 static uint8_t grid[ROWS][COLS];
 static uint16_t body[MAX_LEN];
-static unsigned head, length, dir, queued[2], queue_count, ticks, apples, over;
+static unsigned head, length, dir, queued[2], queue_count, ticks, apples, over, lives, level, crashed;
 
 static uint16_t ground(int x, int y)
 {
@@ -41,8 +47,9 @@ static uint16_t ground(int x, int y)
             if (lx >= eye_x && lx < eye_x + 2 && ly >= eye_y && ly < eye_y + 2)
                 return lx == eye_x + (fx > 0) && ly == eye_y + (fy > 0) ? RGB(10, 20, 20) : ARC_INK;
         }
-        return GREEN_HEAD;
+        return crashed && (crashed / 4) & 1 ? ARC_RED : GREEN_HEAD;
     }
+    if (crashed) return ex + ey < 4 ? RGB(90, 110, 90) : RGB(130, 150, 130); /* greyed while crashed */
     return ex + ey < 4 ? GREEN_DARK : GREEN;
 }
 static uint16_t pixel(const struct arc_sprite *s, int x, int y) { (void)s; (void)x; (void)y; return ARC_CLEAR; }
@@ -54,9 +61,10 @@ static ARC_SMALL void cell(unsigned at, unsigned what)
 }
 static ARC_SMALL void hud(void)
 {
-    char left[16] = "SCORE ", right[16] = "BEST ";
+    char left[16] = "SCORE ", right[16] = "LV  LIFE ";
     arc_number(left + 6, apples);
-    arc_number(right + 5, arc_best() > apples ? arc_best() : apples);
+    right[2] = (char)('0' + level);
+    arc_number(right + 9, lives);
     arc_hud(left, right);
 }
 static ARC_SMALL void food(void)
@@ -66,18 +74,40 @@ static ARC_SMALL void food(void)
         if (grid[at / COLS][at % COLS] == EMPTY) { cell(at, FOOD); return; }
     }
 }
+/* A fresh three-cell snake on the middle row, heading right; an apple in its
+ * way moves elsewhere. */
+static ARC_SMALL void new_snake(void)
+{
+    unsigned moved = 0;
+    for (unsigned at = 0; at < MAX_LEN; ++at)
+        if (grid[at / COLS][at % COLS] == BODY || grid[at / COLS][at % COLS] == HEAD) cell(at, EMPTY);
+    length = 3; head = 2; dir = RIGHT; queue_count = 0; ticks = 0; crashed = 0;
+    for (unsigned i = 0; i < length; ++i) {
+        unsigned at = (ROWS / 2) * COLS + 4 + i;
+        moved |= grid[ROWS / 2][4 + i] == FOOD;
+        body[i] = (uint16_t)at;
+        cell(at, i == head ? HEAD : BODY);
+    }
+    if (moved) food();
+}
 static ARC_SMALL void start(void)
 {
     memset(grid, 0, sizeof grid);
-    length = 3; head = 2; dir = RIGHT; queue_count = 0; ticks = 0; apples = 0; over = 0;
-    for (unsigned i = 0; i < length; ++i) {
-        body[i] = (uint16_t)((ROWS / 2) * COLS + 4 + i);
-        grid[ROWS / 2][4 + i] = i == head ? HEAD : BODY;
-    }
+    apples = 0; over = 0; lives = LIVES; level = 1;
+    new_snake();
     food();
     hud();
     arc_dirty(0, ARC_HUD, ARC_W, ARC_H - ARC_HUD);
     arc_tune(67, 71, 74);
+}
+static ARC_SMALL void crash(void)
+{
+    --lives;
+    crashed = CRASH_FRAMES;
+    for (unsigned at = 0; at < MAX_LEN; ++at) /* redraw the snake greyed out */
+        if (grid[at / COLS][at % COLS] == BODY || grid[at / COLS][at % COLS] == HEAD) cell(at, grid[at / COLS][at % COLS]);
+    hud();
+    arc_beep(0, 48, 150); arc_beep(160, 41, 300);
 }
 static ARC_SMALL void turn(unsigned want)
 {
@@ -91,12 +121,25 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
         if (pad->hit_fire) start();
         return;
     }
+    if (crashed) {
+        if (!(--crashed & 3)) cell(body[head], HEAD); /* blink the head */
+        if (crashed) return;
+        if (!lives) {
+            crashed = 1; /* keep the snake grey under the banner */
+            over = 1;
+            arc_score(apples);
+            arc_banner("GAME OVER", "PLAY: AGAIN   HOME: MENU");
+            return;
+        }
+        new_snake();
+        return;
+    }
     if (pad->hit_up) turn(UP);
     if (pad->hit_down) turn(DOWN);
     if (pad->hit_left) turn(LEFT);
     if (pad->hit_right) turn(RIGHT);
-    unsigned interval = apples > 32 ? 2 : 5 - apples / 11;
-    if (pad->fire && interval > 2) --interval;
+    unsigned interval = level >= 6 ? 3 : 9 - level;
+    if (pad->fire) interval = interval > 4 ? interval / 2 : 2; /* dash */
     if (++ticks < interval) return;
     ticks = 0;
     if (queue_count) { dir = queued[0]; queued[0] = queued[1]; --queue_count; }
@@ -105,15 +148,14 @@ static ARC_SMALL void frame(const struct arc_pad *pad)
     unsigned tail = (head + MAX_LEN + 1 - length) % MAX_LEN;
     unsigned next = (unsigned)(r * COLS + c);
     unsigned what = c < 0 || c >= COLS || r < 0 || r >= ROWS ? BODY : grid[r][c];
-    if (what == BODY && !(next == body[tail])) {
-        over = 1;
-        arc_score(apples);
-        arc_banner("GAME OVER", "PLAY: AGAIN   HOME: MENU");
-        arc_beep(0, 48, 150); arc_beep(160, 41, 300);
-        return;
-    }
+    if (what == BODY && !(next == body[tail])) { crash(); return; }
     if (what != FOOD) cell(body[tail], EMPTY); /* move: the tail leaves */
-    else { ++length; ++apples; arc_beep(0, 79, 40); arc_beep(50, 86, 60); hud(); }
+    else {
+        ++length; ++apples;
+        if (level < LEVELS && apples >= level_apples[level]) { ++level; arc_tune(72, 76, 79); }
+        else { arc_beep(0, 79, 40); arc_beep(50, 86, 60); }
+        hud();
+    }
     cell(at, BODY);
     head = (head + 1) % MAX_LEN;
     body[head] = (uint16_t)next;
